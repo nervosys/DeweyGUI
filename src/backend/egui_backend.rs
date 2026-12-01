@@ -3,7 +3,7 @@
 //! Provides GPU-accelerated rendering via egui/wgpu through the [`Painter`]
 //! trait. This module is only available with the "egui-backend" feature.
 
-use crate::core::style::TextStyle;
+use crate::core::style::{FontWeight, TextStyle};
 use crate::core::{Color, Position, Rect, Size};
 use crate::paint::{ImageData, Painter};
 
@@ -43,6 +43,30 @@ fn to_egui_color(c: Color) -> egui::Color32 {
     )
 }
 
+/// How far apart the two strikes of a bold glyph are, in points. egui ships no
+/// bold face, so bold is the regular face painted twice.
+const BOLD_OFFSET: f32 = 0.5;
+
+fn is_bold(style: &TextStyle) -> bool {
+    matches!(
+        style.weight,
+        FontWeight::SemiBold | FontWeight::Bold | FontWeight::ExtraBold
+    )
+}
+
+/// One unwrapped run in the style's size and slant.
+fn layout_job(text: &str, style: &TextStyle, color: egui::Color32) -> egui::text::LayoutJob {
+    egui::text::LayoutJob::single_section(
+        text.to_string(),
+        egui::TextFormat {
+            font_id: egui::FontId::proportional(style.font_size),
+            color,
+            italics: style.italic,
+            ..Default::default()
+        },
+    )
+}
+
 impl Painter for EguiPainter {
     fn fill_rect(&mut self, rect: Rect, color: Color, corner_radius: f32) {
         self.painter
@@ -79,22 +103,22 @@ impl Painter for EguiPainter {
     }
 
     fn text(&mut self, pos: Position, text: &str, style: &TextStyle) {
-        let font_id = egui::FontId::proportional(style.font_size);
-        self.painter.text(
-            egui::pos2(pos.x, pos.y),
-            egui::Align2::LEFT_TOP,
-            text,
-            font_id,
-            to_egui_color(style.color),
-        );
+        let color = to_egui_color(style.color);
+        let galley = self.painter.layout_job(layout_job(text, style, color));
+        let at = egui::pos2(pos.x, pos.y);
+        if is_bold(style) {
+            let again = at + egui::vec2(BOLD_OFFSET, 0.0);
+            self.painter.galley(again, galley.clone(), color);
+        }
+        self.painter.galley(at, galley, color);
     }
 
     fn measure_text(&self, text: &str, style: &TextStyle) -> Size {
-        let font_id = egui::FontId::proportional(style.font_size);
         let galley = self
             .painter
-            .layout_no_wrap(text.to_string(), font_id, egui::Color32::WHITE);
-        Size::new(galley.size().x, galley.size().y)
+            .layout_job(layout_job(text, style, egui::Color32::WHITE));
+        let extra = if is_bold(style) { BOLD_OFFSET } else { 0.0 };
+        Size::new(galley.size().x + extra, galley.size().y)
     }
 
     fn push_clip(&mut self, rect: Rect) {
@@ -281,5 +305,49 @@ impl EguiBackend {
 impl Default for EguiBackend {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod text_style_tests {
+    use super::*;
+
+    /// The text shapes one `text` call paints, and the width it measures.
+    fn paint(style: &TextStyle) -> (Vec<egui::epaint::TextShape>, f32) {
+        let ctx = egui::Context::default();
+        let mut width = 0.0;
+        let output = ctx.run(Default::default(), |ctx| {
+            let mut painter = EguiPainter::new(ctx);
+            painter.text(Position::new(10.0, 10.0), "Weight", style);
+            width = painter.measure_text("Weight", style).width;
+        });
+        let shapes = output
+            .shapes
+            .into_iter()
+            .filter_map(|clipped| match clipped.shape {
+                egui::Shape::Text(text) => Some(text),
+                _ => None,
+            })
+            .collect();
+        (shapes, width)
+    }
+
+    #[test]
+    fn bold_is_struck_twice_and_italic_is_slanted() {
+        let plain = TextStyle::default();
+        let (shapes, width) = paint(&plain);
+        assert_eq!(shapes.len(), 1);
+        assert!(!shapes[0].galley.job.sections[0].format.italics);
+
+        let marked = TextStyle {
+            weight: FontWeight::Bold,
+            italic: true,
+            ..TextStyle::default()
+        };
+        let (shapes, bold_width) = paint(&marked);
+        assert_eq!(shapes.len(), 2);
+        assert!((shapes[0].pos.x - shapes[1].pos.x - BOLD_OFFSET).abs() < 1e-3);
+        assert!(shapes[0].galley.job.sections[0].format.italics);
+        assert!(bold_width > width);
     }
 }
