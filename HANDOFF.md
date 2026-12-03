@@ -8,6 +8,33 @@ what is knowingly still broken, and what the money bought.
 
 ---
 
+## Since then: phones (3 December 2026, not yet committed)
+
+The `mobile` feature: Android and iOS hosts over winit and egui-wgpu,
+`Model::handle_mobile`, touch, the safe area, the keyboard, the agent protocol
+over TCP, and `scripts/mobile.py` to build an APK without Gradle.
+[docs/mobile.md](docs/mobile.md) has what was run and how.
+
+- **Android** runs on an API 36 emulator, every behaviour checked by screenshot
+  and by the agent's tree. Not run on a physical phone yet.
+- **iOS** compiles and has never run. Treat every iOS claim as unverified until
+  someone with a Mac runs `examples/mobile`.
+- **Desktop defects it exposed**, fixed in every host: a right-click pressed
+  buttons, a scroll over a list's rows never reached the list, and in the
+  default backend a wheel turn reported (0, 0) and two scrolls in one frame
+  moved once. `backend_parity` now checks the first two.
+- **Not a complete Tauri 2 replacement yet.** No AAB or IPA, no desktop
+  installers or updater, no clipboard, notifications, deep links or dialog
+  backends, and no real multiple windows. docs/mobile.md has the table.
+- **Tasks run off the UI thread now** (branch `background-tasks`, on top of
+  `mobile-backend`). They never did, on any host, whatever the docs said.
+  `Command::Stream` and `Program::sender` are new; `HeadlessDriver` delivers
+  posted messages before each request and `wait_for_tasks` waits for them.
+- IronChat (`../../communication/IronChat`) builds against this working tree
+  and already calls `Program::with_agent_tcp`; rename it only with notice.
+
+---
+
 ## The two patterns
 
 Nearly every defect in this range was one of two shapes.

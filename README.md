@@ -39,7 +39,10 @@
 
 ### Platform Integration
 
-- **Cross-Platform** — Windows, macOS, Linux, and Web (wasm32)
+- **Cross-Platform** — Windows, macOS, Linux, Web (wasm32), and Android behind
+  the `mobile` feature: touch, Back, the keyboard, the safe area and the
+  lifecycle, verified on an emulator. iOS compiles and has never been run. See
+  [docs/mobile.md](docs/mobile.md)
 - **Window control** — `Command::SetWindowVisible`, `FocusWindow`, `MinimiseWindow`,
   `SetWindowPosition`, `SetWindowSize`, `SetAlwaysOnTop`, `SetFullscreen`,
   `SetWindowTitle`, honoured by both backends
@@ -256,7 +259,7 @@ protocol does not have fails the build.
 | **Memory Optimization** | ✅ Arena + VecPool            | ❌                 | ❌                 | ❌                      | ❌                | ❌                             | ❌                        | ❌                | ❌                    | ❌                        |
 | **Software Rasterizer** | ✅ ImagePainter               | ❌                 | ❌                 | ✅                      | ❌                | ✅                             | ❌                        | ❌                | ❌                    | ✅                        |
 | **State Persistence**   | ✅ JSON serde                 | ❌ Manual          | ❌ Manual          | ❌                      | ❌                | ✅ QSettings                   | ✅ SharedPrefs            | ✅ localStorage   | ✅ Various            | ✅                        |
-| **Cross-Platform**      | Win/Mac/Linux/Web            | Win/Mac/Linux/Web | Win/Mac/Linux/Web | Win/Mac/Linux/Embedded | Win/Mac/Linux    | Win/Mac/Linux/Mobile/Embedded | Win/Mac/Linux/Web/Mobile | Win/Mac/Linux    | Win/Mac/Linux/Mobile | Win/Mac/Linux/Web/Mobile |
+| **Cross-Platform**      | Win/Mac/Linux/Web/Android    | Win/Mac/Linux/Web | Win/Mac/Linux/Web | Win/Mac/Linux/Embedded | Win/Mac/Linux    | Win/Mac/Linux/Mobile/Embedded | Win/Mac/Linux/Web/Mobile | Win/Mac/Linux    | Win/Mac/Linux/Mobile | Win/Mac/Linux/Web/Mobile |
 | **Binary Size**         | ~3 MB                        | ~2 MB             | ~5 MB             | ~2 MB                  | ~20 MB (runtime) | ~30 MB (runtime)              | ~10 MB                   | ~150 MB          | ~5 MB                | ~15 MB                   |
 | **Memory Usage**        | Very Low                     | Low               | Low               | Low                    | Medium           | High                          | Medium                   | Very High        | Medium               | Medium                   |
 | **Backend-Agnostic**    | ✅ Painter trait (6 backends) | ❌                 | ❌                 | ✅                      | ❌                | ✅                             | ❌                        | ❌                | ❌                    | ✅                        |

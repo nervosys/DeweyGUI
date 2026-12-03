@@ -343,6 +343,29 @@ Changes the window the interface is laid out against, so the next `get_tree`
 describes the new layout and `validate` measures `offscreen_widget` against the
 new bounds. This is how a responsive layout is tested without opening a window.
 
+#### Mobile
+
+```json
+{"type": "inject_event", "event": {"kind": "mobile", "event": "back"}}
+```
+
+What a phone does that a desktop has no event for. `event` is one of `back`
+(the system Back button or gesture), `suspend` (sent to the background),
+`resume` (brought back) and `low_memory`; anything else is an error. It reaches
+`Model::handle_mobile` exactly as the phone's own event would, on any host —
+the headless driver included, so an application's Back handling is tested
+without a phone.
+
+The reply's `data` says what happened: `consumed` is whether the application
+handled it, and `running` whether it is still running. Back that the
+application does not consume ends it, as Back on the first screen of an
+Android application does, so `{"consumed": false, "running": false}` is the
+last reply that session will get.
+
+On a phone the protocol is served over TCP (`Program::with_agent_tcp`), and an
+agent on the development machine reaches it through `adb forward tcp:7878
+tcp:7878`. See [mobile.md](mobile.md).
+
 ### subscribe
 
 Subscribe to server-pushed events. Available event types:

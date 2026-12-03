@@ -59,6 +59,21 @@ if [ "${1:-}" = "--all" ]; then
         run cargo test --features system-tray
     fi
 
+    # The phone backend: its headless half here, the device half compiled for
+    # Android when cargo-ndk is installed and for iOS when the target is.
+    run cargo clippy --features mobile --all-targets -- -D warnings
+    run cargo test --features mobile
+    if command -v cargo-ndk >/dev/null 2>&1; then
+        run cargo ndk -t arm64-v8a -t x86_64 clippy --features mobile --lib -- -D warnings
+    else
+        echo "-- skipped: Android (cargo install cargo-ndk)"
+    fi
+    if rustup target list --installed 2>/dev/null | grep -q aarch64-apple-ios; then
+        run cargo check --target aarch64-apple-ios --features mobile --lib
+    else
+        echo "-- skipped: iOS (rustup target add aarch64-apple-ios)"
+    fi
+
     run cargo test --manifest-path agpu/Cargo.toml
     for bench in comparative scaffold; do
         run cargo check --all-targets --manifest-path "benches/$bench/Cargo.toml"

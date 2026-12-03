@@ -4,7 +4,7 @@
 //! - Dewey's Elm architecture driving a full chat UI
 //! - agpu Vulkan-first GPU-accelerated rendering
 //! - Multi-message conversation with role-based styling
-//! - Simulated LLM streaming responses via async Command::Task
+//! - Simulated LLM streaming responses via `Command::stream`
 //! - Model selector sidebar (GPT-4o, Claude, Llama, etc.)
 //! - System prompt configuration
 //! - Scroll area, text input, keyboard shortcuts
@@ -236,27 +236,22 @@ impl Model for App {
 
                 // Simulate streaming word-by-word
                 let full_response = pick_response(self.messages.len()).to_string();
-                let words: Vec<String> = full_response
-                    .split_inclusive(char::is_whitespace)
-                    .map(String::from)
-                    .collect();
-
-                let mut cmds: Vec<Command<Msg>> = Vec::new();
-                let mut accumulated = String::new();
-                for word in &words {
-                    accumulated.push_str(word);
-                    let snapshot = accumulated.clone();
-                    cmds.push(Command::Task(Box::new(move || {
+                // One thread sends the reply a word at a time, in order, and the
+                // window keeps drawing while it does. This was a batch of
+                // sleeping `Command::Task`s, which ran one after another on the
+                // UI thread: the window froze and the reply appeared whole.
+                Command::stream(move |tx| {
+                    let mut accumulated = String::new();
+                    for word in full_response.split_inclusive(char::is_whitespace) {
+                        // Small delay per token to simulate network latency
                         std::thread::sleep(Duration::from_millis(25));
-                        Msg::AppendToken(snapshot)
-                    })));
-                }
-                cmds.push(Command::Task(Box::new(|| {
-                    std::thread::sleep(Duration::from_millis(25));
-                    Msg::FinishResponse
-                })));
-
-                Command::Batch(cmds)
+                        accumulated.push_str(word);
+                        if !tx.send(Msg::AppendToken(accumulated.clone())) {
+                            return; // the window has closed
+                        }
+                    }
+                    tx.send(Msg::FinishResponse);
+                })
             }
 
             Msg::AppendToken(text) => {

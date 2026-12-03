@@ -1,0 +1,239 @@
+# Phones
+
+A Dewey application runs on Android and iOS unchanged: the same `Model`, the
+same widgets, the same agent protocol. What a phone adds — touch, the Back
+button, being sent to the background, the system bars, the on-screen keyboard —
+is handled by the framework, and the few things only the application can decide
+reach it as `Model::handle_mobile`.
+
+| | Status |
+|---|---|
+| Android | **Runs.** Verified on an API 36 x86_64 emulator (see [What was run](#what-was-run)). Compiles for arm64-v8a, not yet run on a physical phone. |
+| iOS | **Compiles, never run.** `cargo check --target aarch64-apple-ios` passes; nobody has run it on a simulator or a phone. Treat it as unverified. |
+| Desktop | The same backend opens a phone-sized window, with the mouse standing in for a finger. This is how the example is developed. |
+
+## Writing one
+
+```toml
+[dependencies]
+deweygui = { version = "1.2", features = ["mobile"] }
+
+[lib]
+crate-type = ["cdylib", "rlib"]    # Android loads a shared library
+
+[package.metadata.dewey.mobile]
+app_id = "com.example.notes"
+label = "Notes"
+min_sdk = 26          # optional
+target_sdk = 36       # optional
+```
+
+```rust
+// src/lib.rs
+use dewey::backend::mobile_host::MobileOptions;
+use dewey::mobile::MobileEvent;
+use dewey::prelude::*;
+
+pub fn run(options: MobileOptions) {
+    let program = Program::new(Notes::default());
+    if let Err(e) = program.run_mobile(options) {
+        log::error!("{e}");
+    }
+}
+
+dewey::android_main!(run);   // expands to nothing off Android
+
+// src/main.rs, for the desktop and iOS:
+// fn main() { my_app::run(MobileOptions::default()) }
+```
+
+`examples/mobile` is a complete application (Dewey Notes) and the one every
+claim on this page was checked against.
+
+### What the application decides
+
+```rust
+fn handle_mobile(&self, event: MobileEvent) -> Option<Msg> {
+    match event {
+        // Consume Back while there is somewhere to go back to.
+        MobileEvent::Back => self.open.map(|_| Msg::Close),
+        MobileEvent::Suspended => Some(Msg::Save),
+        _ => None,
+    }
+}
+```
+
+| Event | When | If the application returns `None` |
+|---|---|---|
+| `Back` | The system Back button or gesture | The application ends, as Back on an Android app's first screen does |
+| `Suspended` | Sent to the background; the surface is gone | Nothing |
+| `Resumed` | Brought back | Nothing |
+| `LowMemory` | The system asks for memory back | Nothing |
+| `InsetsChanged(Insets)` | The system bars, a notch or the keyboard moved | Nothing; layout already follows them |
+
+### What the framework does
+
+- **Touch.** A tap is a click, delivered when the finger lifts, so a thumb that
+  lands on a button to scroll does not press it. Moving more than 8 points
+  scrolls whatever scrollable region is under the finger, even when the finger
+  is on one of its rows. A finger that starts on something draggable drags
+  it. Holding still for 450 ms is a secondary click (a context menu), and does
+  not press the button. A second finger is ignored. `TouchConfig` changes the
+  numbers.
+- **The safe area.** Layout and hit-testing happen inside the system bars, the
+  display cut-out and the on-screen keyboard. On Android they are read from the
+  platform's `WindowInsets` over JNI, because from Android 15 every
+  application is drawn edge to edge and the native activity's own content
+  rectangle is the whole screen. The agent's tree uses the same area, so an
+  agent sees what a person can reach.
+- **The keyboard.** Focusing a `TextInput` raises the on-screen keyboard; a tap
+  on anything else lowers it. Text from the keyboard arrives as
+  `Event::TextInput`, the same as a desktop keyboard's. The layout shrinks to
+  stay above the keyboard while it is up.
+- **Frames.** None unless something changed. With no tick, an idle application
+  draws nothing, which is what a battery wants.
+
+## Building
+
+`scripts/mobile.py` builds, signs and installs without Gradle, Android Studio
+or a line of Java. It needs the Android SDK (build-tools and a platform), the
+NDK, `cargo-ndk`, and a JDK for `apksigner`.
+
+```sh
+python scripts/mobile.py doctor                  # what is missing, and how to fix it
+python scripts/mobile.py android build --release # an APK, signed with the debug key
+python scripts/mobile.py android run --abi x86_64 --device emulator-5554
+python scripts/mobile.py android run --agent     # with the agent port, see below
+```
+
+`--manifest-path` points it at your crate. A release build is signed with
+`DEWEY_KEYSTORE`, `DEWEY_KEYSTORE_PASS` and `DEWEY_KEY_ALIAS` when they are
+set, and with `~/.android/debug.keystore` (created if missing) when they are
+not.
+
+`python scripts/mobile.py ios run` exists and is unverified: there was no Mac
+to run it on.
+
+## Driving it with an agent
+
+```rust
+let program = Program::new(Notes::default()).with_agent_tcp("127.0.0.1:7878");
+```
+
+```sh
+python scripts/mobile.py android run --agent     # adds INTERNET, runs adb forward
+```
+
+An agent on the development machine then speaks the ordinary protocol to
+`127.0.0.1:7878`. It can also press Back and send the application away:
+
+```json
+{"id": "1", "request": {"type": "inject_event", "event": {"kind": "mobile", "event": "back"}}}
+```
+
+The reply says whether the application consumed it and whether it is still
+running. The same request works against `HeadlessDriver`, so Back handling is
+tested in CI with no phone at all. `tests/mobile_shell.rs` does exactly that,
+for every behaviour above.
+
+**Anything that can reach the port can operate the application.** Bind to
+loopback, leave it off in a build you ship, and do not pass `--agent` for a
+release.
+
+## What was run
+
+On an API 36 x86_64 emulator (1080×2400, density 420), each step checked by a
+screenshot and by the agent's tree:
+
+| Step | Result |
+|---|---|
+| Launch | Laid out inside the status and gesture bars (24 pt each) |
+| Swipe 700 px up on the list's rows | List scrolled 266.7 pt (700 px at 2.625 px/pt), no row pressed |
+| Tap a row | Note opened, on lift |
+| System Back with a note open | Note closed, application still running |
+| System Back on the list | Application ended; the next launch is a cold start |
+| Tap the text field | Keyboard up, the list shrank to end above it (bottom inset 370 pt) |
+| Type "Buy milk", Enter | Note added at the top |
+| Tap outside the field | Keyboard down, layout restored |
+| Home, then relaunch | `Suspended` and `Resumed` each delivered once |
+| Agent `ping`, `get_tree`, `execute_action`, `get_state`, `validate`, `get_performance`, `screenshot`, `mobile back` over `adb forward` | All answered; `execute_action` opened a note, `validate` found nothing |
+
+`get_performance` times Dewey's own work per frame (0.06 ms to render here),
+not the GPU presenting it, so its frames per second on a phone are what the
+CPU side could sustain, not what the screen shows.
+
+Defects that run found, all fixed and most with a test:
+
+- The content rectangle is the whole screen under edge-to-edge, so the title
+  sat under the clock. Insets now come from `WindowInsets`.
+- From API 36 Android handles Back itself (predictive back) and never told the
+  application. The generated manifest opts out, which Android 16 honours.
+- `ANativeActivity_showSoftInput` does not raise the keyboard on current
+  Android. It is raised through `InputMethodManager` instead.
+- winit drops Android's `InsetsChanged`, so the layout stayed under the
+  keyboard until something else drew a frame. The host now redraws for a
+  moment after raising or lowering it.
+- The emulator's Vulkan driver takes a second to present a frame, long enough
+  for Android to discard typed keys as stale ("Hello" arrived as "Hel"). In the
+  emulator the backend draws with GL (100–190 ms); a phone keeps Vulkan.
+  `WGPU_BACKEND` overrides either.
+- A busy device delivers a whole swipe in a burst whose last position is the
+  lift, and the lift's movement was ignored: 267 points of swipe scrolled 22.
+- A tap drew a frame on landing, and at a second a frame the lift arrived late
+  enough to read as a long press.
+- Android keeps a finished activity's process and starts the next launch in it,
+  where a second event loop cannot be created. `android_main!` ends the process
+  when the application returns.
+- wgpu's debug labels crashed the emulator's Vulkan driver, and its default
+  limits exceeded what the emulator offers.
+
+And four in the desktop code, which surfaced only because a phone uses it
+differently:
+
+- A right-click pressed a button, on every host. A long press is a
+  right-click.
+- A scroll over a list's rows did not reach the list, on every host: it was
+  routed to the topmost widget only, which was a row.
+- The default backend reported a wheel turn's position as (0, 0).
+- In the default backend, two scrolls in one frame moved the list once: each
+  computed its target from the offset the frame was drawn with.
+
+## Against Tauri 2
+
+Tauri 2 is a webview shell: the interface is a web page, the logic is Rust or
+JavaScript, and the two talk over IPC. Dewey draws its own widgets from Rust
+with no webview, and its interface can be driven by an agent through a
+protocol rather than by scraping a DOM. What that comparison looks like today,
+feature by feature:
+
+| | Dewey | Tauri 2 |
+|---|---|---|
+| Windows, macOS, Linux | Yes | Yes |
+| Web | wasm32 | (is a web page) |
+| Android | Runs (emulator verified) | Yes |
+| iOS | Compiles, unverified | Yes |
+| Interface technology | Rust widgets, GPU drawn | HTML/CSS/JS in the system webview |
+| Agent control | Built in: schema, tree, actions, validation | None; accessibility tree or DOM scraping |
+| Build to APK | `scripts/mobile.py`, no Gradle | Gradle project generated |
+| App bundle (AAB) for Play | **No** | Yes |
+| iOS project / IPA | **No** | Xcode project generated |
+| Desktop installers (MSI, DMG, deb, AppImage) | **No** | Yes |
+| Auto-updater | **No** | Plugin |
+| System tray | Yes (`system-tray`) | Yes |
+| Multiple windows | **No** (`WindowManager` keeps records, opens nothing) | Yes |
+| File and message dialogs | **Trait only**, no platform implementation | Plugin |
+| Clipboard | **No** | Plugin |
+| Notifications | **No** | Plugin |
+| Deep links / URL schemes | **No** | Plugin |
+| Biometric prompt (Android `BiometricPrompt`) | **No** | Plugin |
+| JNI access for other crates | `ndk_context` is initialised (JavaVM, Application); `MobileOptions::android_app` is public | Plugin API |
+| Background work posting to the UI | Yes: `Command::Task`/`Stream` run on threads, `Program::sender` for long-lived workers | Async commands, events |
+| iOS safe area | **No** (winit 0.30 cannot ask); set `MobileOptions::insets` | Yes |
+| Permissions beyond INTERNET | **No** manifest support | Capabilities system |
+
+So Dewey is not yet a complete Tauri 2 replacement. It covers what a phone
+application's *interface* needs, on Android today. The bolded rows are what
+remains for the rest: packaging (AAB, IPA, desktop installers, signing for
+stores), the platform services Tauri ships as plugins (dialogs, clipboard,
+notifications, deep links, updater), real multiple windows, and an iOS run
+on real hardware.

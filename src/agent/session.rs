@@ -461,6 +461,9 @@ impl AgentSession {
             InjectedEvent::Resize { width, height } => {
                 Some(Event::Resize(crate::core::Size::new(*width, *height)))
             }
+            // Not an `Event`: it goes to `Model::handle_mobile`, which the
+            // driver calls itself.
+            InjectedEvent::Mobile { .. } => None,
         }
     }
 }

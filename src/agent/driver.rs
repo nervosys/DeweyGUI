@@ -6,7 +6,7 @@
 //! - CI/CD pipeline integration
 
 use crate::ontology::OntologyRegistry;
-use crate::runtime::{Command, Frame, Model};
+use crate::runtime::{Command, Frame, Model, MsgSender};
 
 use super::protocol::{AgentRequest, AgentResponse, RequestEnvelope};
 use super::session::AgentSession;
@@ -23,6 +23,8 @@ pub struct HeadlessDriver<M: Model> {
     ontology: OntologyRegistry,
     running: bool,
     window_size: crate::core::Size,
+    /// The edges kept clear for system bars on a phone. Zero elsewhere.
+    insets: crate::mobile::Insets,
     hit_map: crate::event::HitMap,
     /// The keyboard focus ring, rebuilt from the hit map after every render.
     focus: crate::focus::FocusManager,
@@ -75,6 +77,14 @@ pub struct HeadlessDriver<M: Model> {
     /// commands can. Kept from the render `validate` already performs, so the
     /// contrast check costs a pass over a list rather than a second frame.
     painted: Vec<crate::backend::test::RenderOp>,
+    /// Messages posted by tasks and [`MsgSender`]s, waiting for `update`.
+    /// Closed when the driver is dropped.
+    inbox: crate::runtime::OwnedInbox<M::Msg>,
+    /// Whether requests deliver posted messages. False when a windowed host
+    /// owns the inbox: it delivers them itself, so their commands reach its
+    /// own `process_command`, where a window command is carried out rather
+    /// than recorded.
+    delivers_posted: bool,
 }
 
 impl<M: Model + 'static> HeadlessDriver<M> {
@@ -89,6 +99,7 @@ impl<M: Model + 'static> HeadlessDriver<M> {
             ontology,
             running: true,
             window_size: crate::core::Size::new(width, height),
+            insets: crate::mobile::Insets::ZERO,
             hit_map: crate::event::HitMap::new(),
             focus: crate::focus::FocusManager::new(),
             handlers: crate::runtime::Handlers::default(),
@@ -104,7 +115,89 @@ impl<M: Model + 'static> HeadlessDriver<M> {
             window_requests: Vec::new(),
             host: "headless",
             painted: Vec::new(),
+            inbox: crate::runtime::OwnedInbox::new(crate::runtime::Inbox::new()),
+            delivers_posted: true,
         }
+    }
+
+    /// A handle that delivers messages to this application from any thread.
+    ///
+    /// They reach `Model::update` before the next request is answered, or on
+    /// [`deliver_posted`](Self::deliver_posted). See [`MsgSender`].
+    pub fn sender(&self) -> MsgSender<M::Msg> {
+        MsgSender::new(std::sync::Arc::clone(&self.inbox))
+    }
+
+    /// Deliver every message tasks and senders have posted so far, and return
+    /// how many there were. Each request does this first, so an agent never
+    /// reads a screen older than the results that have already arrived.
+    pub fn deliver_posted(&mut self) -> usize {
+        let posted = self.take_posted();
+        let n = posted.len();
+        for msg in posted {
+            let cmd = self.update_model(msg);
+            self.process_command(cmd);
+        }
+        n
+    }
+
+    /// Block until every task this application started has finished or
+    /// `timeout` passes, then deliver what they posted. Returns whether they
+    /// all finished.
+    ///
+    /// Tasks run on threads of their own, so a test that starts one and reads
+    /// the model straight after sees it unfinished. This is the "and now the
+    /// download completes" step. A worker from [`sender`](Self::sender) is not
+    /// a task and is not waited for.
+    pub fn wait_for_tasks(&mut self, timeout: std::time::Duration) -> bool {
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            let idle = self
+                .inbox
+                .wait_idle(deadline.saturating_duration_since(std::time::Instant::now()));
+            // Delivering can start more tasks; wait for those too.
+            if self.deliver_posted() == 0 && idle {
+                return true;
+            }
+            if !idle || std::time::Instant::now() >= deadline {
+                self.deliver_posted();
+                return self.inbox.running() == 0;
+            }
+        }
+    }
+
+    /// Tasks started and not yet finished.
+    pub fn running_tasks(&self) -> usize {
+        self.inbox.running()
+    }
+
+    /// Posted messages, taken for a host to deliver through its own
+    /// `process_command`. Marks the tree changed when there were any: they are
+    /// updates no request made, and the `since` shortcut would otherwise tell
+    /// an agent nothing had moved.
+    pub(crate) fn take_posted(&mut self) -> Vec<M::Msg> {
+        let posted = self.inbox.drain();
+        if !posted.is_empty() {
+            self.version = self.version.wrapping_add(1);
+        }
+        posted
+    }
+
+    /// The inbox, for the windowed host that owns it. Gated like
+    /// `set_host`: a build with `default-features = false` has no such host,
+    /// and an ungated helper is dead code there.
+    #[cfg(feature = "egui-backend")]
+    pub(crate) fn inbox(&self) -> &std::sync::Arc<crate::runtime::Inbox<M::Msg>> {
+        &self.inbox
+    }
+
+    /// Use the program's inbox, so a sender taken from `Program::sender`
+    /// before the window opened reaches this application, and leave
+    /// delivering it to the host.
+    #[cfg(feature = "egui-backend")]
+    pub(crate) fn host_inbox(&mut self, inbox: std::sync::Arc<crate::runtime::Inbox<M::Msg>>) {
+        self.inbox = crate::runtime::OwnedInbox::new(inbox);
+        self.delivers_posted = false;
     }
 
     /// Deliver a message to the model, timing how long it takes.
@@ -227,6 +320,25 @@ impl<M: Model + 'static> HeadlessDriver<M> {
         self.running
     }
 
+    /// Hand a [`MobileEvent`](crate::mobile::MobileEvent) to the model, as a
+    /// phone would, and apply the default if the model did not take it.
+    ///
+    /// Returns whether the model consumed it. An unconsumed `Back` stops the
+    /// driver, exactly as it finishes the activity on a device; the windowed
+    /// host does the same through the same [`crate::mobile::default_action`].
+    pub fn deliver_mobile(&mut self, event: crate::mobile::MobileEvent) -> bool {
+        if let Some(msg) = self.model.handle_mobile(event) {
+            let cmd = self.update_model(msg);
+            self.process_command(cmd);
+            return true;
+        }
+        match crate::mobile::default_action(event) {
+            Some(crate::mobile::DefaultAction::Quit) => self.running = false,
+            None => {}
+        }
+        false
+    }
+
     /// Access the current model.
     /// Take the model back, consuming the driver.
     #[must_use]
@@ -278,6 +390,17 @@ impl<M: Model + 'static> HeadlessDriver<M> {
         self.window_size = size;
     }
 
+    /// Lay the application out inside `insets`, as a phone host does.
+    ///
+    /// The mobile host draws inside the system bars, and the driver answering
+    /// its agent must render the same layout: before this, an agent driving a
+    /// phone was told the title sat at the top of the screen, under the status
+    /// bar, while the person holding it saw it 24 points lower — and every
+    /// click the agent aimed from the tree landed that far off.
+    pub fn set_insets(&mut self, insets: crate::mobile::Insets) {
+        self.insets = insets;
+    }
+
     /// What the last render drew.
     ///
     /// The draw commands rather than the structure: whether a label can be
@@ -307,6 +430,11 @@ impl<M: Model + 'static> HeadlessDriver<M> {
 
     /// Process a single agent request and return the response.
     pub fn process_request(&mut self, request: &AgentRequest) -> AgentResponse {
+        // Results that have already arrived come first, so an agent never
+        // reads a screen older than them.
+        if self.delivers_posted {
+            self.deliver_posted();
+        }
         // Only the requests that actually read the tree pay for building it.
         // Answering `get_schema` or `ping` used to re-render the whole
         // application first.
@@ -489,6 +617,23 @@ impl<M: Model + 'static> HeadlessDriver<M> {
 
         // Handle injected events
         if let AgentRequest::InjectEvent { event } = request {
+            if let super::protocol::InjectedEvent::Mobile { event: name } = event {
+                match crate::mobile::MobileEvent::from_name(name) {
+                    Some(mobile) => {
+                        let consumed = self.deliver_mobile(mobile);
+                        response.data = Some(serde_json::json!({
+                            "consumed": consumed,
+                            "running": self.running,
+                        }));
+                    }
+                    None => {
+                        response.success = false;
+                        response.error = Some(format!(
+                            "unknown mobile event `{name}`: expected back, suspend,                              resume or low_memory"
+                        ));
+                    }
+                }
+            }
             // A resize changes the window this driver lays out against.
             // Forwarding the event alone left `window_size` at whatever it was
             // constructed with, so the next render used the old size and
@@ -526,11 +671,9 @@ impl<M: Model + 'static> HeadlessDriver<M> {
                     // the application had to catch and turn into coordinates
                     // itself — the arithmetic hit-testing exists to do.
                     if let crate::event::MouseEventKind::Scroll { delta_x, delta_y } = m.kind {
-                        if let Some(id) = self.hit_map.hit_test(m.position).map(str::to_owned) {
-                            self.dispatch_scroll(&id, m.position, delta_x, delta_y);
-                        }
+                        self.dispatch_scroll(m.position, delta_x, delta_y);
                     }
-                    if m.is_click() {
+                    if m.is_primary_click() {
                         if let Some(id) = self.hit_map.hit_test(m.position).map(str::to_owned) {
                             // Clicking a widget focuses it, so a keyboard user
                             // continues from where the pointer left off.
@@ -604,6 +747,9 @@ impl<M: Model + 'static> HeadlessDriver<M> {
 
     /// Inject a tick event.
     pub fn tick(&mut self) {
+        if self.delivers_posted {
+            self.deliver_posted();
+        }
         if let Some(msg) = self.model.handle_event(crate::event::Event::Tick) {
             let cmd = self.update_model(msg);
             self.process_command(cmd);
@@ -691,8 +837,12 @@ impl<M: Model + 'static> HeadlessDriver<M> {
             self.begin_frame();
         }
         let started = std::time::Instant::now();
-        let area =
-            crate::core::Rect::new(0.0, 0.0, self.window_size.width, self.window_size.height);
+        let area = self.insets.apply(crate::core::Rect::new(
+            0.0,
+            0.0,
+            self.window_size.width,
+            self.window_size.height,
+        ));
         self.hit_map.clear();
         let mut backend =
             crate::backend::test::TestBackend::new(self.window_size.width, self.window_size.height);
@@ -935,16 +1085,10 @@ impl<M: Model + 'static> HeadlessDriver<M> {
         ))
     }
 
-    fn dispatch_scroll(
-        &mut self,
-        agent_id: &str,
-        at: crate::core::Position,
-        delta_x: f32,
-        delta_y: f32,
-    ) -> bool {
+    fn dispatch_scroll(&mut self, at: crate::core::Position, delta_x: f32, delta_y: f32) -> bool {
         let Some(cmd) =
             self.handlers
-                .apply_scroll_at(agent_id, at, delta_x, delta_y, &mut self.model)
+                .apply_scroll_under(&self.hit_map, at, delta_x, delta_y, &mut self.model)
         else {
             return false;
         };
@@ -975,10 +1119,15 @@ impl<M: Model + 'static> HeadlessDriver<M> {
     }
 
     fn process_command(&mut self, cmd: Command<M::Msg>) {
+        // Tasks, in the one implementation every host shares.
+        let Some(cmd) = self.inbox.start(cmd) else {
+            return;
+        };
         match cmd {
             Command::None => {}
             Command::Quit => {
                 self.running = false;
+                self.inbox.close();
             }
             Command::Batch(cmds) => {
                 for c in cmds {
@@ -1023,12 +1172,6 @@ impl<M: Model + 'static> HeadlessDriver<M> {
                     log::debug!("AgentAction reached nothing: {agent_id}.{action}({params})");
                 }
             }
-            Command::Task(task) => {
-                // Spawn the task on a background thread and feed the result message back.
-                let msg = task();
-                let cmd = self.update_model(msg);
-                self.process_command(cmd);
-            }
             // A headless driver has no window, so these are recorded rather
             // than carried out — which is what this comment already claimed,
             // above an arm that only logged. `window_requests` is the record
@@ -1041,29 +1184,10 @@ impl<M: Model + 'static> HeadlessDriver<M> {
             Command::SetAlwaysOnTop(_) => self.note_window_request("set_always_on_top"),
             Command::SetFullscreen(_) => self.note_window_request("set_fullscreen"),
             Command::SetWindowTitle(_) => self.note_window_request("set_window_title"),
-            Command::TaskWithTimeout {
-                task,
-                timeout,
-                on_timeout,
-            } => {
-                use std::sync::mpsc;
-                let (tx, rx) = mpsc::channel();
-                std::thread::spawn(move || {
-                    let result = task();
-                    let _ = tx.send(result);
-                });
-                let msg = match rx.recv_timeout(timeout) {
-                    Ok(result) => result,
-                    Err(_) => on_timeout,
-                };
-                let cmd = self.update_model(msg);
-                self.process_command(cmd);
-            }
-            Command::TaskCancellable { task, token } => {
-                let msg = task(token);
-                let cmd = self.update_model(msg);
-                self.process_command(cmd);
-            }
+            Command::Task(_)
+            | Command::TaskWithTimeout { .. }
+            | Command::TaskCancellable { .. }
+            | Command::Stream(_) => unreachable!("started by the inbox above"),
         }
     }
 }

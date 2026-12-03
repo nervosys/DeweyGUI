@@ -32,7 +32,10 @@ that enables AI agents to discover, inspect, and control GUI applications.
 3. `Model::update` processes each `Msg`, mutating state and optionally returning a `Command`.
 4. `Model::view` renders the current state into a `Frame` using `Widget::render` calls.
 5. The `Painter` trait translates abstract render ops into backend-specific drawing.
-6. `Command::Task` spawns asynchronous work that can feed results back as messages.
+6. `Command::Task`, `Command::Stream` and `Program::sender` run work on other
+   threads. What they post waits in an inbox and reaches `Model::update` at
+   the start of the next frame; posting wakes an idle window
+   (`runtime/tasks.rs`, shared by every host).
 
 ## Module Map
 
