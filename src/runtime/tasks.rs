@@ -55,7 +55,9 @@ impl<Msg: Send + 'static> Inbox<Msg> {
         })
     }
 
-    /// How the host is woken when a message arrives.
+    /// How the host is woken when a message arrives. Only a windowed host
+    /// has anything to wake.
+    #[cfg(any(feature = "egui-backend", feature = "agpu-backend", test))]
     pub(crate) fn set_waker(&self, waker: impl Fn() + Send + Sync + 'static) {
         *self.waker.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(waker));
     }

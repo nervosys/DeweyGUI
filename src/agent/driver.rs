@@ -183,7 +183,10 @@ impl<M: Model + 'static> HeadlessDriver<M> {
         posted
     }
 
-    /// The inbox, for a host that wakes on a post or hands out senders.
+    /// The inbox, for the windowed host that owns it. Gated like
+    /// `set_host`: a build with `default-features = false` has no such host,
+    /// and an ungated helper is dead code there.
+    #[cfg(feature = "egui-backend")]
     pub(crate) fn inbox(&self) -> &std::sync::Arc<crate::runtime::Inbox<M::Msg>> {
         &self.inbox
     }
