@@ -23,6 +23,8 @@ pub struct HeadlessDriver<M: Model> {
     ontology: OntologyRegistry,
     running: bool,
     window_size: crate::core::Size,
+    /// The edges kept clear for system bars on a phone. Zero elsewhere.
+    insets: crate::mobile::Insets,
     hit_map: crate::event::HitMap,
     /// The keyboard focus ring, rebuilt from the hit map after every render.
     focus: crate::focus::FocusManager,
@@ -89,6 +91,7 @@ impl<M: Model + 'static> HeadlessDriver<M> {
             ontology,
             running: true,
             window_size: crate::core::Size::new(width, height),
+            insets: crate::mobile::Insets::ZERO,
             hit_map: crate::event::HitMap::new(),
             focus: crate::focus::FocusManager::new(),
             handlers: crate::runtime::Handlers::default(),
@@ -227,6 +230,25 @@ impl<M: Model + 'static> HeadlessDriver<M> {
         self.running
     }
 
+    /// Hand a [`MobileEvent`](crate::mobile::MobileEvent) to the model, as a
+    /// phone would, and apply the default if the model did not take it.
+    ///
+    /// Returns whether the model consumed it. An unconsumed `Back` stops the
+    /// driver, exactly as it finishes the activity on a device; the windowed
+    /// host does the same through the same [`crate::mobile::default_action`].
+    pub fn deliver_mobile(&mut self, event: crate::mobile::MobileEvent) -> bool {
+        if let Some(msg) = self.model.handle_mobile(event) {
+            let cmd = self.update_model(msg);
+            self.process_command(cmd);
+            return true;
+        }
+        match crate::mobile::default_action(event) {
+            Some(crate::mobile::DefaultAction::Quit) => self.running = false,
+            None => {}
+        }
+        false
+    }
+
     /// Access the current model.
     /// Take the model back, consuming the driver.
     #[must_use]
@@ -276,6 +298,17 @@ impl<M: Model + 'static> HeadlessDriver<M> {
     /// about a window that does not exist.
     pub fn set_window_size(&mut self, size: crate::core::Size) {
         self.window_size = size;
+    }
+
+    /// Lay the application out inside `insets`, as a phone host does.
+    ///
+    /// The mobile host draws inside the system bars, and the driver answering
+    /// its agent must render the same layout: before this, an agent driving a
+    /// phone was told the title sat at the top of the screen, under the status
+    /// bar, while the person holding it saw it 24 points lower — and every
+    /// click the agent aimed from the tree landed that far off.
+    pub fn set_insets(&mut self, insets: crate::mobile::Insets) {
+        self.insets = insets;
     }
 
     /// What the last render drew.
@@ -489,6 +522,23 @@ impl<M: Model + 'static> HeadlessDriver<M> {
 
         // Handle injected events
         if let AgentRequest::InjectEvent { event } = request {
+            if let super::protocol::InjectedEvent::Mobile { event: name } = event {
+                match crate::mobile::MobileEvent::from_name(name) {
+                    Some(mobile) => {
+                        let consumed = self.deliver_mobile(mobile);
+                        response.data = Some(serde_json::json!({
+                            "consumed": consumed,
+                            "running": self.running,
+                        }));
+                    }
+                    None => {
+                        response.success = false;
+                        response.error = Some(format!(
+                            "unknown mobile event `{name}`: expected back, suspend,                              resume or low_memory"
+                        ));
+                    }
+                }
+            }
             // A resize changes the window this driver lays out against.
             // Forwarding the event alone left `window_size` at whatever it was
             // constructed with, so the next render used the old size and
@@ -526,11 +576,9 @@ impl<M: Model + 'static> HeadlessDriver<M> {
                     // the application had to catch and turn into coordinates
                     // itself — the arithmetic hit-testing exists to do.
                     if let crate::event::MouseEventKind::Scroll { delta_x, delta_y } = m.kind {
-                        if let Some(id) = self.hit_map.hit_test(m.position).map(str::to_owned) {
-                            self.dispatch_scroll(&id, m.position, delta_x, delta_y);
-                        }
+                        self.dispatch_scroll(m.position, delta_x, delta_y);
                     }
-                    if m.is_click() {
+                    if m.is_primary_click() {
                         if let Some(id) = self.hit_map.hit_test(m.position).map(str::to_owned) {
                             // Clicking a widget focuses it, so a keyboard user
                             // continues from where the pointer left off.
@@ -691,8 +739,12 @@ impl<M: Model + 'static> HeadlessDriver<M> {
             self.begin_frame();
         }
         let started = std::time::Instant::now();
-        let area =
-            crate::core::Rect::new(0.0, 0.0, self.window_size.width, self.window_size.height);
+        let area = self.insets.apply(crate::core::Rect::new(
+            0.0,
+            0.0,
+            self.window_size.width,
+            self.window_size.height,
+        ));
         self.hit_map.clear();
         let mut backend =
             crate::backend::test::TestBackend::new(self.window_size.width, self.window_size.height);
@@ -935,16 +987,10 @@ impl<M: Model + 'static> HeadlessDriver<M> {
         ))
     }
 
-    fn dispatch_scroll(
-        &mut self,
-        agent_id: &str,
-        at: crate::core::Position,
-        delta_x: f32,
-        delta_y: f32,
-    ) -> bool {
+    fn dispatch_scroll(&mut self, at: crate::core::Position, delta_x: f32, delta_y: f32) -> bool {
         let Some(cmd) =
             self.handlers
-                .apply_scroll_at(agent_id, at, delta_x, delta_y, &mut self.model)
+                .apply_scroll_under(&self.hit_map, at, delta_x, delta_y, &mut self.model)
         else {
             return false;
         };

@@ -271,6 +271,31 @@ duration breaks every `match` on `Event`, so it waits for a major version.
 - [x] ProgramOptions parity (fullscreen, transparent window support)
 - [x] Unit tests (24 tests — type conversion, event conversion, builder API)
 
+### Unreleased — Phones (`mobile` feature)
+- [x] Android host: winit + egui-wgpu on a NativeActivity, `Program::run_mobile`,
+      `android_main!`. Run on an API 36 x86_64 emulator: touch, Back, the
+      keyboard, the lifecycle and relaunch, each checked by screenshot and by
+      the agent's tree (docs/mobile.md lists the run). Compiled for arm64-v8a;
+      not yet run on a physical phone
+- [~] iOS host — the same code, compiled for `aarch64-apple-ios` and never
+      run: there was no Mac. No safe area either, since winit 0.30 cannot ask
+      for one; an application sets `MobileOptions::insets`
+- [x] Touch read as taps, scrolls, drags and long presses (`TouchInterpreter`),
+      in platform-free code tested headless
+- [x] `Model::handle_mobile` for Back, suspend, resume, low memory and insets;
+      unconsumed Back ends the application
+- [x] Safe area applied to layout, hit-testing and the agent's tree; Android's
+      read from `WindowInsets` over JNI, keyboard included
+- [x] On-screen keyboard raised for a focused `TextInput`, lowered on a tap
+      elsewhere; IME commits arrive as `Event::TextInput`
+- [x] Agent protocol over TCP (`Program::with_agent_tcp`), and a `mobile`
+      inject event, so Back is testable on `HeadlessDriver`
+- [x] `scripts/mobile.py`: an APK built, signed and installed without Gradle
+- [ ] Android App Bundle (AAB) for the Play Store, and an Xcode project / IPA
+- [ ] Runtime permissions beyond `INTERNET`
+- [ ] Desktop installers, an updater, clipboard, notifications, deep links and
+      dialog backends — what Tauri 2 ships as plugins (docs/mobile.md compares)
+
 ---
 
 ## Known limits
@@ -394,4 +419,6 @@ what they are worth depends on whether the agent has an alternative.
 | Async tasks         | Complete                               |
 | Painter abstraction | Complete                               |
 | Web backend         | A painter; no runner or event loop     |
+| Android             | Runs (emulator); no phone, no AAB yet  |
+| iOS                 | Compiles; never run                    |
 | crates.io publish   | Planned (v2.0)                         |

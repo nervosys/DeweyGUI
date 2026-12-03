@@ -167,6 +167,24 @@ pub trait Model: Sized {
         None
     }
 
+    /// Convert something that happened to a mobile application — the Back
+    /// button, leaving or returning to the foreground, low memory, the safe
+    /// area moving — into a message. Return `None` to ignore it.
+    ///
+    /// Ignoring [`MobileEvent::Back`](crate::mobile::MobileEvent::Back) lets
+    /// the default happen, which ends the application; return a message to
+    /// keep it, for a dialog to close or a screen to go back from. Nothing
+    /// else has a default. See [`crate::mobile::default_action`].
+    ///
+    /// A separate method rather than more [`Event`](crate::event::Event)
+    /// variants: every application matches `Event`, and a variant added
+    /// there breaks all of them. Desktop hosts never call this, and the
+    /// headless driver calls it when an agent injects a `mobile` event, so an
+    /// application's Back handling can be tested without a phone.
+    fn handle_mobile(&self, _event: crate::mobile::MobileEvent) -> Option<Self::Msg> {
+        None
+    }
+
     /// Called once at startup. Return an initial command.
     fn init(&self) -> Command<Self::Msg> {
         Command::None
@@ -884,6 +902,58 @@ impl<M: Model + 'static> Handlers<M> {
         self.apply(agent_id, action, &scroll.params, model)
     }
 
+    /// Turn the wheel at `at`, delivered to the topmost thing there that
+    /// scrolls and means something by it.
+    ///
+    /// This is what every host calls for a wheel turn and for a finger
+    /// dragged across a phone screen. Each host used to hit-test the point
+    /// and hand the turn to whatever came back, which inside a `ScrollArea`
+    /// is a row: the row does not scroll, so the region scrolled only when
+    /// the pointer was over a gap between rows.
+    ///
+    /// A region already at its end passes the turn outwards, so an inner list
+    /// that has run out lets the page around it move — which is what a browser
+    /// does, and what a thumb on a phone expects.
+    pub fn apply_scroll_under(
+        &mut self,
+        hits: &crate::event::HitMap,
+        at: crate::core::Position,
+        delta_x: f32,
+        delta_y: f32,
+        model: &mut M,
+    ) -> Option<Command<M::Msg>> {
+        let scrollable: Vec<String> = hits
+            .hits(at)
+            .into_iter()
+            .filter(|id| self.scrolls.iter().any(|(s, _)| s == id))
+            .map(str::to_owned)
+            .collect();
+        scrollable
+            .iter()
+            .find_map(|id| self.apply_scroll_at(id, at, delta_x, delta_y, model))
+    }
+
+    /// Whether `agent_id` offers anything to a drag.
+    ///
+    /// A finger that travels drags what it started on if that is draggable,
+    /// and scrolls otherwise; this is how a mobile host tells which.
+    #[must_use]
+    pub fn is_draggable(&self, agent_id: &str) -> bool {
+        self.drags.iter().any(|(id, _)| id == agent_id)
+    }
+
+    /// Whether `agent_id` takes typed text.
+    ///
+    /// The test is the handler, not the widget type: anything that registered
+    /// `set_text` is something a person types into, which is what decides
+    /// whether a phone should raise its keyboard when it is focused.
+    #[must_use]
+    pub fn accepts_text(&self, agent_id: &str) -> bool {
+        self.entries
+            .iter()
+            .any(|(id, action, _)| id == agent_id && *action == "set_text")
+    }
+
     /// The action a click on `agent_id` should fire: the first one registered.
     ///
     /// A click is physical — it means "activate this widget", not any
@@ -1053,10 +1123,21 @@ impl Default for ProgramOptions {
 /// When the "egui-backend" feature is enabled, this runs an eframe app.
 #[cfg(feature = "egui-backend")]
 pub struct Program<M: Model> {
-    model: M,
-    options: ProgramOptions,
-    plugins: crate::plugin::PluginRegistry,
-    agent: bool,
+    pub(crate) model: M,
+    pub(crate) options: ProgramOptions,
+    pub(crate) plugins: crate::plugin::PluginRegistry,
+    pub(crate) agent: AgentTransport,
+}
+
+/// Where a windowed application listens for an agent.
+#[cfg(feature = "egui-backend")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum AgentTransport {
+    None,
+    /// JSON Lines on stdin and stdout. See [`Program::with_agent`].
+    Stdio,
+    /// JSON Lines over TCP at this address. See [`Program::with_agent_tcp`].
+    Tcp(String),
 }
 
 #[cfg(feature = "egui-backend")]
@@ -1067,7 +1148,7 @@ impl<M: Model + 'static> Program<M> {
             model,
             options: ProgramOptions::default(),
             plugins: crate::plugin::PluginRegistry::new(),
-            agent: false,
+            agent: AgentTransport::None,
         }
     }
 
@@ -1085,7 +1166,27 @@ impl<M: Model + 'static> Program<M> {
     /// next frame.
     #[must_use]
     pub fn with_agent(mut self) -> Self {
-        self.agent = true;
+        self.agent = AgentTransport::Stdio;
+        self
+    }
+
+    /// Serve the agent protocol over TCP at `addr` while the window is open.
+    ///
+    /// The same JSON Lines protocol as [`with_agent`](Self::with_agent), one
+    /// connection per agent, answered between frames by the model on screen.
+    /// It exists for the hosts that have no stdin an agent can write to — a
+    /// phone, above all. With `127.0.0.1:7878` on an Android device or
+    /// emulator, `adb forward tcp:7878 tcp:7878` gives an agent on the
+    /// development machine the application running on the device.
+    ///
+    /// **Anything that can reach the address can operate the application.**
+    /// On a desktop, loopback is reachable by every local process; on Android
+    /// it is reachable by every other application on the device, and the
+    /// manifest must grant `INTERNET` for the socket to open at all. Bind to
+    /// loopback, and leave this off in a build you ship.
+    #[must_use]
+    pub fn with_agent_tcp(mut self, addr: impl Into<String>) -> Self {
+        self.agent = AgentTransport::Tcp(addr.into());
         self
     }
 
@@ -1199,16 +1300,21 @@ impl<M: Model + 'static> Program<M> {
                     self.model,
                     self.options,
                     self.plugins,
-                    self.agent.then(|| cc.egui_ctx.clone()),
+                    &self.agent,
+                    &cc.egui_ctx,
                 )))
             }),
         )
     }
 }
 
-/// Internal eframe app wrapper.
+/// The frame loop every egui-drawn host runs: eframe's on the desktop, and
+/// the mobile host's own winit loop on a phone.
+///
+/// One type, because the alternative is a copy, and in this project the copy
+/// nobody could test has always been the one that was wrong.
 #[cfg(feature = "egui-backend")]
-struct DeweyApp<M: Model> {
+pub(crate) struct DeweyApp<M: Model> {
     /// The application, held inside the driver that answers agent requests.
     ///
     /// The driver owns the model, the ontology and the protocol's meaning, so
@@ -1219,7 +1325,7 @@ struct DeweyApp<M: Model> {
     driver: crate::agent::driver::HeadlessDriver<M>,
     /// Requests waiting to be answered, when [`Program::with_agent`] was used.
     agent_jobs: Option<std::sync::mpsc::Receiver<crate::agent::rpc::AgentJob>>,
-    hit_map: crate::event::HitMap,
+    pub(crate) hit_map: crate::event::HitMap,
     /// The keyboard focus ring, rebuilt from the hit map after every frame.
     focus: crate::focus::FocusManager,
     /// Reads a drag out of press, movement and release.
@@ -1258,11 +1364,24 @@ struct DeweyApp<M: Model> {
     /// a `Button::action` fires without the application doing coordinate
     /// arithmetic in `handle_event`. Both are from the previous frame, which
     /// is the frame the user was looking at when they pressed the button.
-    handlers: Handlers<M>,
+    pub(crate) handlers: Handlers<M>,
     /// Plugins, initialised before the first frame and ticked on every one.
     plugins: crate::plugin::PluginRegistry,
     /// Whether the plugin shutdown hook has run, so it runs exactly once.
     shut_down: bool,
+    /// Events a host produced itself, delivered ahead of egui's on the next
+    /// frame. The mobile host reads touches and puts what they mean here.
+    pub(crate) injected: Vec<crate::event::Event>,
+    /// The edges the application must keep clear of: system bars, a notch.
+    /// Zero on the desktop. Set through [`set_insets`](Self::set_insets),
+    /// which tells the driver too.
+    insets: crate::mobile::Insets,
+    /// Whether a focused text field asks for an on-screen keyboard. Only a
+    /// host with one sets this; on a desktop it would turn on the platform
+    /// IME for every focused field, which nobody asked for.
+    pub(crate) soft_keyboard: bool,
+    /// Whether focus last moved because of the pointer rather than a key.
+    pointer_focus: bool,
 }
 
 #[cfg(feature = "egui-backend")]
@@ -1270,11 +1389,12 @@ struct DeweyApp<M: Model> {
 // host that dispatches through it needs the bound. `DeweyApp` is only ever
 // constructed for an `M` that eframe already requires to be `'static`.
 impl<M: Model + 'static> DeweyApp<M> {
-    fn new(
+    pub(crate) fn new(
         mut model: M,
         options: ProgramOptions,
         mut plugins: crate::plugin::PluginRegistry,
-        agent: Option<egui::Context>,
+        agent: &AgentTransport,
+        ctx: &egui::Context,
     ) -> Self {
         let initial_size = crate::core::Size::new(options.width, options.height);
         let mut ontology = OntologyRegistry::new();
@@ -1301,17 +1421,32 @@ impl<M: Model + 'static> DeweyApp<M> {
         // `egui::Context` so it can wake a window that has nothing to redraw —
         // without that, a request to an idle application is never answered,
         // because `update` only runs when something asks it to.
-        let agent_jobs = agent.map(|ctx| {
-            let (jobs, receiver) = std::sync::mpsc::channel();
-            std::thread::spawn(move || {
-                let wake = Box::new(move || ctx.request_repaint());
-                let mut sink = crate::agent::rpc::ChannelSink::new(jobs, wake);
-                if let Err(e) = crate::agent::rpc::serve_stdio(&mut sink) {
-                    log::warn!("agent transport stopped: {e}");
+        let agent_jobs = match agent {
+            AgentTransport::None => None,
+            AgentTransport::Stdio => {
+                let (jobs, receiver) = std::sync::mpsc::channel();
+                let ctx = ctx.clone();
+                std::thread::spawn(move || {
+                    let wake = Box::new(move || ctx.request_repaint());
+                    let mut sink = crate::agent::rpc::ChannelSink::new(jobs, wake);
+                    if let Err(e) = crate::agent::rpc::serve_stdio(&mut sink) {
+                        log::warn!("agent transport stopped: {e}");
+                    }
+                });
+                Some(receiver)
+            }
+            AgentTransport::Tcp(addr) => {
+                let (jobs, receiver) = std::sync::mpsc::channel();
+                let ctx = ctx.clone();
+                let wake: std::sync::Arc<dyn Fn() + Send + Sync> =
+                    std::sync::Arc::new(move || ctx.request_repaint());
+                match crate::agent::rpc::serve_tcp(addr, jobs, wake) {
+                    Ok(bound) => log::info!("agent protocol listening on {bound}"),
+                    Err(e) => log::warn!("agent transport could not listen on {addr}: {e}"),
                 }
-            });
-            receiver
-        });
+                Some(receiver)
+            }
+        };
 
         let mut app = Self {
             driver,
@@ -1331,9 +1466,72 @@ impl<M: Model + 'static> DeweyApp<M> {
             handlers: Handlers::default(),
             plugins,
             shut_down: false,
+            injected: Vec::new(),
+            insets: crate::mobile::Insets::ZERO,
+            soft_keyboard: false,
+            pointer_focus: false,
         };
         app.process_command(init_cmd);
         app
+    }
+
+    /// Lay out inside `insets` from the next frame, and answer the agent
+    /// about the same layout.
+    pub(crate) fn set_insets(&mut self, insets: crate::mobile::Insets) {
+        self.insets = insets;
+        self.driver.set_insets(insets);
+    }
+
+    /// The insets the application is laid out inside.
+    pub(crate) fn insets(&self) -> crate::mobile::Insets {
+        self.insets
+    }
+
+    /// Whether the application is still running. A host ends its loop when
+    /// this goes false.
+    pub(crate) fn is_running(&self) -> bool {
+        self.running
+    }
+
+    /// Stop the application, running the plugin shutdown hook.
+    pub(crate) fn quit(&mut self) {
+        self.running = false;
+        self.shutdown();
+    }
+
+    /// The model, for a host that needs to read it.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn model(&self) -> &M {
+        self.driver.model()
+    }
+
+    /// Hand a [`MobileEvent`](crate::mobile::MobileEvent) to the model, and
+    /// apply the default if it did not take it.
+    ///
+    /// Returns whether the model consumed it. The headless driver does the
+    /// same through [`HeadlessDriver::deliver_mobile`](crate::agent::driver::HeadlessDriver::deliver_mobile),
+    /// and both consult [`crate::mobile::default_action`] for what happens
+    /// otherwise.
+    pub(crate) fn deliver_mobile(&mut self, event: crate::mobile::MobileEvent) -> bool {
+        if let Some(msg) = self.driver.model().handle_mobile(event) {
+            let cmd = self.driver.update_model(msg);
+            self.process_command(cmd);
+            return true;
+        }
+        match crate::mobile::default_action(event) {
+            Some(crate::mobile::DefaultAction::Quit) => self.quit(),
+            None => {}
+        }
+        false
+    }
+
+    /// Where the focused widget is, if it takes typed text.
+    pub(crate) fn text_focus(&self) -> Option<Rect> {
+        let id = self.focus.focused_id()?;
+        if !self.handlers.accepts_text(id) {
+            return None;
+        }
+        self.hit_map.bounds_of(id)
     }
 
     /// Answer every agent request the transport thread has queued.
@@ -1415,7 +1613,12 @@ impl<M: Model + 'static> DeweyApp<M> {
                 // On demand: refresh the tree just before it is read, so the
                 // frame loop never pays for it.
                 if self.options.ontology == OntologyMode::OnDemand {
-                    let area = Rect::new(0.0, 0.0, self.last_size.width, self.last_size.height);
+                    let area = self.insets.apply(Rect::new(
+                        0.0,
+                        0.0,
+                        self.last_size.width,
+                        self.last_size.height,
+                    ));
                     let tree = build_ontology_tree(self.driver.model(), area);
                     self.driver.ontology_mut().set_tree(tree);
                 }
@@ -1505,6 +1708,19 @@ impl<M: Model + 'static> DeweyApp<M> {
 #[cfg(feature = "egui-backend")]
 impl<M: Model + 'static> eframe::App for DeweyApp<M> {
     fn update(&mut self, ctx: &egui::Context, _eframe: &mut eframe::Frame) {
+        self.frame(ctx);
+    }
+}
+
+#[cfg(feature = "egui-backend")]
+impl<M: Model + 'static> DeweyApp<M> {
+    /// One frame: answer the agent, deliver input, render, publish.
+    ///
+    /// eframe calls this through `eframe::App::update`, and the mobile host
+    /// calls it from its own winit loop inside `egui::Context::run`. A test
+    /// can call it the same way with no window at all, which is how the
+    /// mobile behaviour is checked without a phone.
+    pub(crate) fn frame(&mut self, ctx: &egui::Context) {
         // Before the running check: a model that hid its window still expects
         // the hide to happen.
         for cmd in self.pending_viewport.drain(..) {
@@ -1524,8 +1740,11 @@ impl<M: Model + 'static> eframe::App for DeweyApp<M> {
         // this frame rather than the next one.
         self.answer_agent_jobs();
 
-        // Convert egui input events to Dewey events and dispatch
-        let mut events = convert_egui_events(ctx);
+        // What the host read itself — touches, on a phone — goes first: it
+        // happened before anything egui collected this frame. Then egui's.
+        let mut events = std::mem::take(&mut self.injected);
+        events.extend(convert_egui_events(ctx));
+        let mut events = coalesce_scrolls(events);
 
         // Files hovering over the window are republished every frame for as
         // long as the pointer is over it. The events are the hover starting
@@ -1612,23 +1831,22 @@ impl<M: Model + 'static> eframe::App for DeweyApp<M> {
                     }
                 }
                 if let crate::event::MouseEventKind::Scroll { delta_x, delta_y } = m.kind {
-                    if let Some(id) = self.hit_map.hit_test(m.position).map(str::to_owned) {
-                        if let Some(cmd) = self.handlers.apply_scroll_at(
-                            &id,
-                            m.position,
-                            delta_x,
-                            delta_y,
-                            self.driver.model_mut(),
-                        ) {
-                            self.process_command(cmd);
-                        }
+                    if let Some(cmd) = self.handlers.apply_scroll_under(
+                        &self.hit_map,
+                        m.position,
+                        delta_x,
+                        delta_y,
+                        self.driver.model_mut(),
+                    ) {
+                        self.process_command(cmd);
                     }
                 }
-                if m.is_click() {
+                if m.is_primary_click() {
                     if let Some(id) = self.hit_map.hit_test(m.position).map(str::to_owned) {
                         // Clicking a widget focuses it, so a keyboard user
                         // continues from where the pointer left off.
                         self.focus.focus_on(&id);
+                        self.pointer_focus = true;
                         if let Some(cmd) = self.handlers.apply_primary_at(
                             &id,
                             Some(m.position),
@@ -1636,6 +1854,11 @@ impl<M: Model + 'static> eframe::App for DeweyApp<M> {
                         ) {
                             self.process_command(cmd);
                         }
+                    } else if self.soft_keyboard {
+                        // A tap on nothing puts the keyboard away, which is
+                        // what a phone does. A desktop keeps focus where it
+                        // was, as it always has.
+                        self.focus.blur();
                     }
                 }
             }
@@ -1645,9 +1868,11 @@ impl<M: Model + 'static> eframe::App for DeweyApp<M> {
             // own still receives it.
             if let crate::event::Event::Key(k) = &event {
                 if k.kind == crate::event::KeyEventKind::Press {
-                    if let crate::focus::FocusAction::Activate(id) =
-                        crate::focus::handle_key(k, &mut self.focus)
-                    {
+                    let action = crate::focus::handle_key(k, &mut self.focus);
+                    if action != crate::focus::FocusAction::Ignored {
+                        self.pointer_focus = false;
+                    }
+                    if let crate::focus::FocusAction::Activate(id) = action {
                         if let Some(cmd) =
                             self.handlers
                                 .apply_primary_at(&id, None, self.driver.model_mut())
@@ -1677,12 +1902,15 @@ impl<M: Model + 'static> eframe::App for DeweyApp<M> {
         // Render
         self.hit_map.clear();
         let available = ctx.available_rect();
-        let area = Rect::new(
+        // Inside the safe area: on a phone, the status bar, the navigation
+        // bar and a notch are drawn over the window, and a button under one
+        // of them can be seen and not pressed.
+        let area = self.insets.apply(Rect::new(
             available.min.x,
             available.min.y,
             available.width(),
             available.height(),
-        );
+        ));
 
         // `Frame::new` builds the ontology unconditionally, so this backend
         // was paying for a tree on every frame regardless of `OntologyMode` —
@@ -1734,7 +1962,12 @@ impl<M: Model + 'static> eframe::App for DeweyApp<M> {
             // Render order is tab order, and a widget registers a hitbox
             // exactly when it is interactive and addressable.
             focus.rebuild(frame.hit_map.focusables());
-            crate::focus::draw_ring(&mut frame, &focus);
+            // A touchscreen draws no ring around what a finger tapped; one
+            // appears when a hardware keyboard moves focus, as on Android and
+            // iOS. A desktop draws it either way, as it always has.
+            if !(self.soft_keyboard && self.pointer_focus) {
+                crate::focus::draw_ring(&mut frame, &focus);
+            }
             handlers = Handlers::take_from(&mut frame);
 
             // Collect UI tree
@@ -1764,11 +1997,67 @@ impl<M: Model + 'static> eframe::App for DeweyApp<M> {
         self.handlers = handlers;
         self.focus = focus;
 
+        // Raise the on-screen keyboard while a text field has focus, and
+        // lower it when nothing that takes text does. egui asks for one only
+        // for its own `TextEdit`, which no Dewey widget is, so on a phone a
+        // `TextInput` could be focused and never typed into. Setting the IME
+        // output is how egui-winit is told; it calls `set_ime_allowed`, which
+        // is what shows the keyboard on Android and iOS.
+        if self.soft_keyboard {
+            if let Some(rect) = self.text_focus() {
+                let r = egui::Rect::from_min_size(
+                    egui::pos2(rect.x, rect.y),
+                    egui::vec2(rect.width, rect.height),
+                );
+                ctx.output_mut(|o| {
+                    o.ime = Some(egui::output::IMEOutput {
+                        rect: r,
+                        cursor_rect: r,
+                    });
+                });
+            }
+        }
+
         // Schedule next repaint at the tick rate to avoid overwhelming the swapchain
         if let Some(tick_rate) = self.options.tick_rate {
             ctx.request_repaint_after(tick_rate);
         }
     }
+}
+
+/// Merge wheel turns that arrive together at the same point into one.
+///
+/// A widget maps a turn to an absolute destination from the offset it had when
+/// it was drawn, so two turns delivered between the same two frames both start
+/// from that offset and the second lands where the first did: the content
+/// moves once. A finger reports movement faster than a phone redraws, so on
+/// touch this halved every scroll, and a fast wheel lost turns the same way.
+/// Summed, the widget sees the whole movement once.
+#[cfg(feature = "egui-backend")]
+fn coalesce_scrolls(events: Vec<crate::event::Event>) -> Vec<crate::event::Event> {
+    use crate::event::{Event, MouseEventKind};
+    let mut out: Vec<Event> = Vec::with_capacity(events.len());
+    for event in events {
+        if let Event::Mouse(m) = &event {
+            if let MouseEventKind::Scroll { delta_x, delta_y } = m.kind {
+                if let Some(Event::Mouse(last)) = out.last_mut() {
+                    if let MouseEventKind::Scroll {
+                        delta_x: lx,
+                        delta_y: ly,
+                    } = &mut last.kind
+                    {
+                        if last.position == m.position && last.modifiers == m.modifiers {
+                            *lx += delta_x;
+                            *ly += delta_y;
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
+        out.push(event);
+    }
+    out
 }
 
 /// Convert egui input events to Dewey events.
@@ -1835,6 +2124,12 @@ fn convert_egui_events(ctx: &egui::Context) -> Vec<crate::event::Event> {
             egui::Event::Text(text) => {
                 events.push(crate::event::Event::TextInput(text.clone()));
             }
+            // An on-screen keyboard, and an input method composing characters
+            // on any platform, delivers text as a commit rather than as key
+            // presses. Only committed text is text; a preedit is a proposal.
+            egui::Event::Ime(egui::ImeEvent::Commit(text)) if !text.is_empty() => {
+                events.push(crate::event::Event::TextInput(text.clone()));
+            }
             egui::Event::PointerButton {
                 pos,
                 button,
@@ -1876,12 +2171,22 @@ fn convert_egui_events(ctx: &egui::Context) -> Vec<crate::event::Event> {
                 }));
             }
             egui::Event::MouseWheel { delta, .. } => {
+                // Where the pointer is. This was `Position::ZERO`, and every
+                // host hit-tests a turn to find what it scrolls — so under
+                // this backend the wheel scrolled whatever was in the window's
+                // top-left corner, and nothing if that was not scrollable.
+                let at = input
+                    .pointer
+                    .latest_pos()
+                    .map_or(crate::core::Position::ZERO, |p| {
+                        crate::core::Position::new(p.x, p.y)
+                    });
                 events.push(crate::event::Event::Mouse(crate::event::MouseEvent {
                     kind: crate::event::MouseEventKind::Scroll {
                         delta_x: delta.x,
                         delta_y: delta.y,
                     },
-                    position: crate::core::Position::ZERO,
+                    position: at,
                     modifiers: crate::event::KeyModifiers::empty(),
                 }));
             }
