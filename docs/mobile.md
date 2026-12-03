@@ -227,7 +227,7 @@ feature by feature:
 | Deep links / URL schemes | **No** | Plugin |
 | Biometric prompt (Android `BiometricPrompt`) | **No** | Plugin |
 | JNI access for other crates | `ndk_context` is initialised (JavaVM, Application); `MobileOptions::android_app` is public | Plugin API |
-| Background work posting to the UI | **No** (`Command::Task` runs on the UI thread) | Async commands, events |
+| Background work posting to the UI | Yes: `Command::Task`/`Stream` run on threads, `Program::sender` for long-lived workers | Async commands, events |
 | iOS safe area | **No** (winit 0.30 cannot ask); set `MobileOptions::insets` | Yes |
 | Permissions beyond INTERNET | **No** manifest support | Capabilities system |
 
@@ -235,5 +235,5 @@ So Dewey is not yet a complete Tauri 2 replacement. It covers what a phone
 application's *interface* needs, on Android today. The bolded rows are what
 remains for the rest: packaging (AAB, IPA, desktop installers, signing for
 stores), the platform services Tauri ships as plugins (dialogs, clipboard,
-notifications, deep links, updater), real multiple windows, background tasks
-that can post to the UI, and an iOS run on real hardware.
+notifications, deep links, updater), real multiple windows, and an iOS run
+on real hardware.

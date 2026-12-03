@@ -10,6 +10,10 @@ use std::time::Duration;
 use crate::core::{Position, Rect};
 use crate::ontology::OntologyRegistry;
 
+mod tasks;
+pub use tasks::MsgSender;
+pub(crate) use tasks::{Inbox, OwnedInbox};
+
 /// A token that can be checked to determine if a task should be cancelled.
 #[derive(Clone)]
 pub struct CancellationToken {
@@ -83,21 +87,51 @@ pub enum Command<Msg> {
     SetFullscreen(bool),
     /// Set the window title.
     SetWindowTitle(String),
-    /// Spawn an asynchronous task that eventually produces a message.
+    /// Run a closure on a thread of its own and deliver the message it
+    /// returns to `update`.
+    ///
+    /// The window keeps drawing while it runs, and the message arrives at the
+    /// start of a later frame. Until this release every host ran it inside
+    /// `update`, on the UI thread, so a task that slept froze the window.
+    /// Several tasks run at once and finish in any order; for a sequence, use
+    /// [`Command::Stream`].
     Task(Box<dyn FnOnce() -> Msg + Send>),
-    /// Spawn an async task with a timeout. If the task doesn't complete
-    /// within the given duration, the timeout message is delivered instead.
+    /// [`Command::Task`] with a deadline. Whichever comes first is delivered:
+    /// the task's message, or `on_timeout` once `timeout` has passed. A result
+    /// that arrives after the timeout is dropped. The task's thread is not
+    /// stopped, since a thread cannot be; pair it with a
+    /// [`CancellationToken`] if the work should give up.
     TaskWithTimeout {
         task: Box<dyn FnOnce() -> Msg + Send>,
         timeout: Duration,
         on_timeout: Msg,
     },
-    /// Spawn a cancellable async task. The closure receives a [`CancellationToken`]
-    /// that it can poll to exit early.
+    /// [`Command::Task`] that can be asked to stop. The closure receives the
+    /// token and polls it; the application keeps a clone and calls
+    /// [`CancellationToken::cancel`] from a later `update`. Whatever the
+    /// closure returns is delivered, so it decides what a cancelled task
+    /// reports.
     TaskCancellable {
         task: Box<dyn FnOnce(CancellationToken) -> Msg + Send>,
         token: CancellationToken,
     },
+    /// Run a closure on a thread of its own and let it send any number of
+    /// messages, in order, through the [`MsgSender`] it is given: a download
+    /// reporting progress, a reply arriving token by token, a socket read
+    /// until it closes. `send` returns `false` once the application has ended.
+    Stream(Box<dyn FnOnce(MsgSender<Msg>) + Send>),
+}
+
+impl<Msg> Command<Msg> {
+    /// [`Command::Task`] without the `Box::new`.
+    pub fn task(task: impl FnOnce() -> Msg + Send + 'static) -> Self {
+        Self::Task(Box::new(task))
+    }
+
+    /// [`Command::Stream`] without the `Box::new`.
+    pub fn stream(task: impl FnOnce(MsgSender<Msg>) + Send + 'static) -> Self {
+        Self::Stream(Box::new(task))
+    }
 }
 
 impl<Msg: std::fmt::Debug> std::fmt::Debug for Command<Msg> {
@@ -140,6 +174,7 @@ impl<Msg: std::fmt::Debug> std::fmt::Debug for Command<Msg> {
                 write!(f, "TaskWithTimeout({}ms)", timeout.as_millis())
             }
             Self::TaskCancellable { .. } => write!(f, "TaskCancellable(<fn>)"),
+            Self::Stream(_) => write!(f, "Stream(<fn>)"),
         }
     }
 }
@@ -1127,6 +1162,9 @@ pub struct Program<M: Model> {
     pub(crate) options: ProgramOptions,
     pub(crate) plugins: crate::plugin::PluginRegistry,
     pub(crate) agent: AgentTransport,
+    /// Where tasks and senders post messages. Created with the program so a
+    /// sender can be taken before the window opens.
+    pub(crate) inbox: std::sync::Arc<Inbox<M::Msg>>,
 }
 
 /// Where a windowed application listens for an agent.
@@ -1149,7 +1187,43 @@ impl<M: Model + 'static> Program<M> {
             options: ProgramOptions::default(),
             plugins: crate::plugin::PluginRegistry::new(),
             agent: AgentTransport::None,
+            inbox: Inbox::new(),
         }
+    }
+
+    /// A handle that delivers messages to the application from any thread,
+    /// for a worker that lives as long as the application does: a socket
+    /// reader, a sync loop, a push channel.
+    ///
+    /// Take it before [`run`](Self::run) and move it into the worker. Each
+    /// message reaches `Model::update` at the start of the next frame, and
+    /// sending wakes an idle window. `send` returns `false` once the
+    /// application has ended. For work that one `update` starts, return
+    /// [`Command::Stream`] instead.
+    ///
+    /// ```no_run
+    /// use dewey::prelude::*;
+    /// # #[derive(Default)] struct App;
+    /// # #[derive(Debug)] enum Msg { Incoming(String) }
+    /// # impl Model for App {
+    /// #     type Msg = Msg;
+    /// #     fn update(&mut self, _: Msg) -> Command<Msg> { Command::None }
+    /// #     fn view(&self, _: &mut Frame<'_>) {}
+    /// # }
+    /// # fn next_message() -> Option<String> { None }
+    /// let program = Program::new(App::default());
+    /// let tx = program.sender();
+    /// std::thread::spawn(move || {
+    ///     while let Some(text) = next_message() {
+    ///         if !tx.send(Msg::Incoming(text)) {
+    ///             break; // the window has closed
+    ///         }
+    ///     }
+    /// });
+    /// program.run().unwrap();
+    /// ```
+    pub fn sender(&self) -> MsgSender<M::Msg> {
+        MsgSender::new(std::sync::Arc::clone(&self.inbox))
     }
 
     /// Serve the agent protocol on stdin/stdout while the window is open.
@@ -1301,6 +1375,7 @@ impl<M: Model + 'static> Program<M> {
                     self.options,
                     self.plugins,
                     &self.agent,
+                    self.inbox,
                     &cc.egui_ctx,
                 )))
             }),
@@ -1394,6 +1469,7 @@ impl<M: Model + 'static> DeweyApp<M> {
         options: ProgramOptions,
         mut plugins: crate::plugin::PluginRegistry,
         agent: &AgentTransport,
+        inbox: std::sync::Arc<Inbox<M::Msg>>,
         ctx: &egui::Context,
     ) -> Self {
         let initial_size = crate::core::Size::new(options.width, options.height);
@@ -1415,6 +1491,12 @@ impl<M: Model + 'static> DeweyApp<M> {
         // inside a display loop and frames rendered on demand are different
         // numbers wearing the same units.
         driver.set_host("egui");
+        // A message posted while nothing is drawing must still be seen: an
+        // idle window with no tick would otherwise hold it until the mouse
+        // moved.
+        let repaint = ctx.clone();
+        inbox.set_waker(move || repaint.request_repaint());
+        driver.host_inbox(inbox);
 
         // The reader thread parses stdin and waits on the frame loop for each
         // answer; it holds no part of the model. It also holds an
@@ -1568,10 +1650,15 @@ impl<M: Model + 'static> DeweyApp<M> {
     }
 
     fn process_command(&mut self, cmd: Command<M::Msg>) {
+        // Tasks, in the one implementation every host shares.
+        let Some(cmd) = self.driver.inbox().start(cmd) else {
+            return;
+        };
         match cmd {
             Command::None => {}
             Command::Quit => {
                 self.running = false;
+                self.driver.inbox().close();
             }
             Command::Batch(cmds) => {
                 for c in cmds {
@@ -1671,36 +1758,10 @@ impl<M: Model + 'static> DeweyApp<M> {
                 self.pending_viewport
                     .push(egui::ViewportCommand::Title(title));
             }
-            Command::Task(task) => {
-                // Execute the task synchronously in the update cycle.
-                // For truly async I/O, wrap with tokio::task::spawn_blocking externally.
-                let msg = task();
-                let cmd = self.driver.update_model(msg);
-                self.process_command(cmd);
-            }
-            Command::TaskWithTimeout {
-                task,
-                timeout,
-                on_timeout,
-            } => {
-                use std::sync::mpsc;
-                let (tx, rx) = mpsc::channel();
-                std::thread::spawn(move || {
-                    let result = task();
-                    let _ = tx.send(result);
-                });
-                let msg = match rx.recv_timeout(timeout) {
-                    Ok(result) => result,
-                    Err(_) => on_timeout,
-                };
-                let cmd = self.driver.update_model(msg);
-                self.process_command(cmd);
-            }
-            Command::TaskCancellable { task, token } => {
-                let msg = task(token);
-                let cmd = self.driver.update_model(msg);
-                self.process_command(cmd);
-            }
+            Command::Task(_)
+            | Command::TaskWithTimeout { .. }
+            | Command::TaskCancellable { .. }
+            | Command::Stream(_) => unreachable!("started by the inbox above"),
         }
     }
 }
@@ -1734,6 +1795,13 @@ impl<M: Model + 'static> DeweyApp<M> {
         }
 
         self.plugins.on_frame();
+
+        // What tasks and senders posted since the last frame, oldest first,
+        // ahead of the agent and of input: it happened before either.
+        for msg in self.driver.take_posted() {
+            let cmd = self.driver.update_model(msg);
+            self.process_command(cmd);
+        }
 
         // Answer whatever the agent transport has waiting, with the model as
         // it is now. Before rendering, so an action taken here is drawn on

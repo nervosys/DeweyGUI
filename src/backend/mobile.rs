@@ -80,8 +80,9 @@ impl<M: Model + 'static> MobileShell<M> {
             options,
             plugins,
             agent,
+            inbox,
         } = program;
-        let mut app = DeweyApp::new(model, options, plugins, &agent, ctx);
+        let mut app = DeweyApp::new(model, options, plugins, &agent, inbox, ctx);
         app.soft_keyboard = true;
         Self {
             app,

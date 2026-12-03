@@ -751,3 +751,50 @@ fn the_phone_host_reuses_the_desktop_frame() {
         "the mobile host no longer hands touch to MobileShell"
     );
 }
+
+/// Every host runs a task off the UI thread, through the one shared inbox.
+///
+/// Every host ran `Command::Task` inside `update`, under a doc comment saying
+/// it was asynchronous: a task that slept froze the window, `TaskWithTimeout`
+/// blocked the frame for its whole timeout, and `TaskCancellable` finished
+/// before anyone could hold its token. The three copies agreed with each
+/// other, which is why no parity check caught it.
+#[test]
+fn every_host_runs_tasks_off_the_ui_thread() {
+    for (name, file, drains) in [
+        ("the default backend", "src/runtime/mod.rs", "take_posted()"),
+        (
+            "the agpu backend",
+            "src/backend/agpu_backend.rs",
+            "inbox.drain()",
+        ),
+        (
+            "the headless driver",
+            "src/agent/driver.rs",
+            "take_posted()",
+        ),
+    ] {
+        let text: String = source(file)
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        assert!(
+            text.contains("inbox().start(cmd)") || text.contains("inbox.start(cmd)"),
+            "{name} does not hand task commands to the shared inbox"
+        );
+        for inline in [
+            "letmsg=task();",
+            "letmsg=task(token);",
+            "recv_timeout(timeout)",
+        ] {
+            assert!(
+                !text.contains(inline),
+                "{name} runs a task on the UI thread again (`{inline}`)"
+            );
+        }
+        assert!(
+            text.contains(drains),
+            "{name} never delivers what tasks post, so their results never arrive"
+        );
+    }
+}

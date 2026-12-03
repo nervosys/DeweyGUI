@@ -3,7 +3,7 @@
 //! Demonstrates:
 //! - Multi-message conversation display with role-based styling
 //! - Text input with send button
-//! - Simulated streaming AI responses via async tasks
+//! - Simulated streaming AI responses via `Command::stream`
 //! - Scroll area for chat history
 //! - Keyboard shortcuts (Enter to send)
 //!
@@ -132,31 +132,22 @@ impl Model for App {
                 // Simulate streaming: split the response into word-sized chunks
                 // and deliver them as a sequence of AppendToken messages.
                 let full_response = pick_response(self.messages.len()).to_string();
-                let words: Vec<String> = full_response
-                    .split_inclusive(char::is_whitespace)
-                    .map(String::from)
-                    .collect();
-
-                // Build a batch of delayed token commands to simulate streaming
-                let mut cmds: Vec<Command<Msg>> = Vec::new();
-                let mut accumulated = String::new();
-                for word in &words {
-                    accumulated.push_str(word);
-                    let snapshot = accumulated.clone();
-                    cmds.push(Command::Task(Box::new(move || {
+                // One thread sends the reply a word at a time, in order, and the
+                // window keeps drawing while it does. This was a batch of
+                // sleeping `Command::Task`s, which ran one after another on the
+                // UI thread: the window froze and the reply appeared whole.
+                Command::stream(move |tx| {
+                    let mut accumulated = String::new();
+                    for word in full_response.split_inclusive(char::is_whitespace) {
                         // Small delay per token to simulate network latency
                         std::thread::sleep(Duration::from_millis(30));
-                        Msg::AppendToken(snapshot)
-                    })));
-                }
-                cmds.push(Command::Task(Box::new(|| {
-                    std::thread::sleep(Duration::from_millis(30));
-                    Msg::FinishResponse
-                })));
-
-                // Fire the first token; the rest will come from the task queue.
-                // Since tasks run sequentially in Dewey, we use Batch.
-                Command::Batch(cmds)
+                        accumulated.push_str(word);
+                        if !tx.send(Msg::AppendToken(accumulated.clone())) {
+                            return; // the window has closed
+                        }
+                    }
+                    tx.send(Msg::FinishResponse);
+                })
             }
 
             Msg::AppendToken(text) => {

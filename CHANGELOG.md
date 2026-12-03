@@ -7,7 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Tasks run off the UI thread, on every host.** `Command::Task`,
+  `TaskWithTimeout` and `TaskCancellable` were documented as asynchronous and
+  every host ran them inside `Model::update`: a task that slept froze the
+  window, `TaskWithTimeout` blocked the frame for up to its whole timeout, and
+  `TaskCancellable` finished before its token could be used. Each now runs on
+  a thread of its own; its message reaches `update` at the start of a later
+  frame, and an idle window is woken for it. `TaskWithTimeout` delivers
+  whichever finishes first and drops the other.
+
+  Code that relied on the old behaviour notices two things. A task's result is
+  no longer in the model the moment `update` returns — `HeadlessDriver`
+  delivers it before the next request, or call `wait_for_tasks`. And several
+  tasks now finish in any order, so a sequence (a reply arriving word by word)
+  belongs in one `Command::Stream`, as `examples/chat.rs` now does.
+
 ### Added
+
+- `Command::Stream` and `MsgSender`: a closure on its own thread sends any
+  number of messages, in order. `send` returns `false` once the application
+  has ended. `Command::task` and `Command::stream` build them without
+  `Box::new`.
+- `Program::sender` (and `AgpuProgram::sender`, `HeadlessDriver::sender`): a
+  handle a long-lived worker uses to post messages from any thread — a socket
+  reader, a sync loop, a push channel — instead of being polled on `Tick`.
+- `HeadlessDriver::wait_for_tasks`, `deliver_posted` and `running_tasks`.
 
 - **Phones, behind the new `mobile` feature.** `Program::run_mobile` runs an
   application on Android (a NativeActivity, entered through

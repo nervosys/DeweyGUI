@@ -6,7 +6,7 @@
 //! - CI/CD pipeline integration
 
 use crate::ontology::OntologyRegistry;
-use crate::runtime::{Command, Frame, Model};
+use crate::runtime::{Command, Frame, Model, MsgSender};
 
 use super::protocol::{AgentRequest, AgentResponse, RequestEnvelope};
 use super::session::AgentSession;
@@ -77,6 +77,14 @@ pub struct HeadlessDriver<M: Model> {
     /// commands can. Kept from the render `validate` already performs, so the
     /// contrast check costs a pass over a list rather than a second frame.
     painted: Vec<crate::backend::test::RenderOp>,
+    /// Messages posted by tasks and [`MsgSender`]s, waiting for `update`.
+    /// Closed when the driver is dropped.
+    inbox: crate::runtime::OwnedInbox<M::Msg>,
+    /// Whether requests deliver posted messages. False when a windowed host
+    /// owns the inbox: it delivers them itself, so their commands reach its
+    /// own `process_command`, where a window command is carried out rather
+    /// than recorded.
+    delivers_posted: bool,
 }
 
 impl<M: Model + 'static> HeadlessDriver<M> {
@@ -107,7 +115,86 @@ impl<M: Model + 'static> HeadlessDriver<M> {
             window_requests: Vec::new(),
             host: "headless",
             painted: Vec::new(),
+            inbox: crate::runtime::OwnedInbox::new(crate::runtime::Inbox::new()),
+            delivers_posted: true,
         }
+    }
+
+    /// A handle that delivers messages to this application from any thread.
+    ///
+    /// They reach `Model::update` before the next request is answered, or on
+    /// [`deliver_posted`](Self::deliver_posted). See [`MsgSender`].
+    pub fn sender(&self) -> MsgSender<M::Msg> {
+        MsgSender::new(std::sync::Arc::clone(&self.inbox))
+    }
+
+    /// Deliver every message tasks and senders have posted so far, and return
+    /// how many there were. Each request does this first, so an agent never
+    /// reads a screen older than the results that have already arrived.
+    pub fn deliver_posted(&mut self) -> usize {
+        let posted = self.take_posted();
+        let n = posted.len();
+        for msg in posted {
+            let cmd = self.update_model(msg);
+            self.process_command(cmd);
+        }
+        n
+    }
+
+    /// Block until every task this application started has finished or
+    /// `timeout` passes, then deliver what they posted. Returns whether they
+    /// all finished.
+    ///
+    /// Tasks run on threads of their own, so a test that starts one and reads
+    /// the model straight after sees it unfinished. This is the "and now the
+    /// download completes" step. A worker from [`sender`](Self::sender) is not
+    /// a task and is not waited for.
+    pub fn wait_for_tasks(&mut self, timeout: std::time::Duration) -> bool {
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            let idle = self
+                .inbox
+                .wait_idle(deadline.saturating_duration_since(std::time::Instant::now()));
+            // Delivering can start more tasks; wait for those too.
+            if self.deliver_posted() == 0 && idle {
+                return true;
+            }
+            if !idle || std::time::Instant::now() >= deadline {
+                self.deliver_posted();
+                return self.inbox.running() == 0;
+            }
+        }
+    }
+
+    /// Tasks started and not yet finished.
+    pub fn running_tasks(&self) -> usize {
+        self.inbox.running()
+    }
+
+    /// Posted messages, taken for a host to deliver through its own
+    /// `process_command`. Marks the tree changed when there were any: they are
+    /// updates no request made, and the `since` shortcut would otherwise tell
+    /// an agent nothing had moved.
+    pub(crate) fn take_posted(&mut self) -> Vec<M::Msg> {
+        let posted = self.inbox.drain();
+        if !posted.is_empty() {
+            self.version = self.version.wrapping_add(1);
+        }
+        posted
+    }
+
+    /// The inbox, for a host that wakes on a post or hands out senders.
+    pub(crate) fn inbox(&self) -> &std::sync::Arc<crate::runtime::Inbox<M::Msg>> {
+        &self.inbox
+    }
+
+    /// Use the program's inbox, so a sender taken from `Program::sender`
+    /// before the window opened reaches this application, and leave
+    /// delivering it to the host.
+    #[cfg(feature = "egui-backend")]
+    pub(crate) fn host_inbox(&mut self, inbox: std::sync::Arc<crate::runtime::Inbox<M::Msg>>) {
+        self.inbox = crate::runtime::OwnedInbox::new(inbox);
+        self.delivers_posted = false;
     }
 
     /// Deliver a message to the model, timing how long it takes.
@@ -340,6 +427,11 @@ impl<M: Model + 'static> HeadlessDriver<M> {
 
     /// Process a single agent request and return the response.
     pub fn process_request(&mut self, request: &AgentRequest) -> AgentResponse {
+        // Results that have already arrived come first, so an agent never
+        // reads a screen older than them.
+        if self.delivers_posted {
+            self.deliver_posted();
+        }
         // Only the requests that actually read the tree pay for building it.
         // Answering `get_schema` or `ping` used to re-render the whole
         // application first.
@@ -652,6 +744,9 @@ impl<M: Model + 'static> HeadlessDriver<M> {
 
     /// Inject a tick event.
     pub fn tick(&mut self) {
+        if self.delivers_posted {
+            self.deliver_posted();
+        }
         if let Some(msg) = self.model.handle_event(crate::event::Event::Tick) {
             let cmd = self.update_model(msg);
             self.process_command(cmd);
@@ -1021,10 +1116,15 @@ impl<M: Model + 'static> HeadlessDriver<M> {
     }
 
     fn process_command(&mut self, cmd: Command<M::Msg>) {
+        // Tasks, in the one implementation every host shares.
+        let Some(cmd) = self.inbox.start(cmd) else {
+            return;
+        };
         match cmd {
             Command::None => {}
             Command::Quit => {
                 self.running = false;
+                self.inbox.close();
             }
             Command::Batch(cmds) => {
                 for c in cmds {
@@ -1069,12 +1169,6 @@ impl<M: Model + 'static> HeadlessDriver<M> {
                     log::debug!("AgentAction reached nothing: {agent_id}.{action}({params})");
                 }
             }
-            Command::Task(task) => {
-                // Spawn the task on a background thread and feed the result message back.
-                let msg = task();
-                let cmd = self.update_model(msg);
-                self.process_command(cmd);
-            }
             // A headless driver has no window, so these are recorded rather
             // than carried out — which is what this comment already claimed,
             // above an arm that only logged. `window_requests` is the record
@@ -1087,29 +1181,10 @@ impl<M: Model + 'static> HeadlessDriver<M> {
             Command::SetAlwaysOnTop(_) => self.note_window_request("set_always_on_top"),
             Command::SetFullscreen(_) => self.note_window_request("set_fullscreen"),
             Command::SetWindowTitle(_) => self.note_window_request("set_window_title"),
-            Command::TaskWithTimeout {
-                task,
-                timeout,
-                on_timeout,
-            } => {
-                use std::sync::mpsc;
-                let (tx, rx) = mpsc::channel();
-                std::thread::spawn(move || {
-                    let result = task();
-                    let _ = tx.send(result);
-                });
-                let msg = match rx.recv_timeout(timeout) {
-                    Ok(result) => result,
-                    Err(_) => on_timeout,
-                };
-                let cmd = self.update_model(msg);
-                self.process_command(cmd);
-            }
-            Command::TaskCancellable { task, token } => {
-                let msg = task(token);
-                let cmd = self.update_model(msg);
-                self.process_command(cmd);
-            }
+            Command::Task(_)
+            | Command::TaskWithTimeout { .. }
+            | Command::TaskCancellable { .. }
+            | Command::Stream(_) => unreachable!("started by the inbox above"),
         }
     }
 }

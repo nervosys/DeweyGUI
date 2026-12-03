@@ -42,9 +42,18 @@ Agentic-first GUI framework for Rust with pluggable rendering backends.
 - [x] Error types (`DeweyError`, `DeweyResult`)
 
 ### Task Command Execution
-- [x] Synchronous task execution in HeadlessDriver, RpcTransport, DeweyApp
-- [x] Async task support via `Command::Task` with `CancellationToken`
-- [x] Task cancellation and timeout handling
+- [x] Tasks run on threads of their own in every host, through one shared
+      inbox (`runtime/tasks.rs`); results reach `update` on a later frame and
+      wake an idle window. Until the unreleased version, every host ran
+      `Command::Task` inside `update` on the UI thread, despite documenting it
+      as asynchronous: a slow task froze the window, a timeout blocked the
+      frame for its whole length, and a cancellation token could never be used
+- [x] `Command::TaskWithTimeout` (first to finish wins) and
+      `Command::TaskCancellable` (cancellable while it runs)
+- [x] `Command::Stream` and `MsgSender`: one thread, many ordered messages
+- [x] `Program::sender` for a worker that lives as long as the application;
+      `send` returns `false` once it has ended
+- [x] `HeadlessDriver::wait_for_tasks`, so a test can say "and now it finishes"
 
 ### Agent Protocol
 - [x] JSON Lines stdin/stdout protocol (15 request types)
@@ -416,7 +425,7 @@ what they are worth depends on whether the agent has an alternative.
 | CI/CD               | Complete                               |
 | Examples (11)       | Complete                               |
 | agpu GPU backend    | Complete                               |
-| Async tasks         | Complete                               |
+| Async tasks         | Off the UI thread on every host        |
 | Painter abstraction | Complete                               |
 | Web backend         | A painter; no runner or event loop     |
 | Android             | Runs (emulator); no phone, no AAB yet  |

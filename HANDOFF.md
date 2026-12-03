@@ -25,8 +25,11 @@ over TCP, and `scripts/mobile.py` to build an APK without Gradle.
   moved once. `backend_parity` now checks the first two.
 - **Not a complete Tauri 2 replacement yet.** No AAB or IPA, no desktop
   installers or updater, no clipboard, notifications, deep links or dialog
-  backends, no real multiple windows, and no way for background work to post
-  to the UI. docs/mobile.md has the table.
+  backends, and no real multiple windows. docs/mobile.md has the table.
+- **Tasks run off the UI thread now** (branch `background-tasks`, on top of
+  `mobile-backend`). They never did, on any host, whatever the docs said.
+  `Command::Stream` and `Program::sender` are new; `HeadlessDriver` delivers
+  posted messages before each request and `wait_for_tasks` waits for them.
 - IronChat (`../../communication/IronChat`) builds against this working tree
   and already calls `Program::with_agent_tcp`; rename it only with notice.
 

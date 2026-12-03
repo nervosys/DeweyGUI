@@ -139,7 +139,7 @@ pub mod prelude {
     #[cfg(feature = "egui-backend")]
     pub use crate::runtime::Program;
     pub use crate::runtime::{
-        CancellationToken, Command, Frame, Model, OntologyMode, ProgramOptions,
+        CancellationToken, Command, Frame, Model, MsgSender, OntologyMode, ProgramOptions,
     };
     pub use crate::theme::{Theme, ThemeToken, ThemeWatcher};
     pub use crate::widget::*;
