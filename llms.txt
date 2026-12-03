@@ -13,6 +13,8 @@ screen-scraping, no pixel matching, no reading the application's source.
 - `docs/agent-prompt.md` — paste this into an agent's system prompt
 - `docs/agent-protocol.md` — the full protocol reference
 - `examples/quickstart.rs` — the smallest complete application
+- `docs/mobile.md` — Android and iOS: `Model::handle_mobile`, building an APK,
+  and driving a phone application over `adb forward`
 
 ## Driving a running application
 

@@ -98,6 +98,7 @@ pub mod gpu;
 pub mod i18n;
 pub mod layout;
 pub mod memory;
+pub mod mobile;
 pub mod ontology;
 pub mod overlay;
 pub mod paint;

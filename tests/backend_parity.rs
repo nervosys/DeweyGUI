@@ -529,10 +529,17 @@ fn every_host_routes_a_wheel_turn() {
             text.contains("MouseEventKind::Scroll{delta_x,delta_y}"),
             "{name} does not look at a wheel turn at all"
         );
+        // `apply_scroll_under(`, the one routing every host shares: it walks
+        // everything under the pointer, topmost first, so a turn over a
+        // `ScrollArea`'s rows reaches the area beneath them. Routing to the
+        // single topmost hit, as every host did before, found a row, which
+        // is not scrollable, and stopped: a list whose rows are buttons
+        // scrolled only in the gaps between them.
         assert!(
-            text.contains("apply_scroll_at(") || text.contains("dispatch_scroll("),
-            "{name} sees a wheel turn and never routes it to a widget, so a \
-             scrollable region does not scroll under the pointer on it"
+            text.contains("apply_scroll_under("),
+            "{name} does not route a wheel turn through \
+             `Handlers::apply_scroll_under`, so a turn over a list's rows does \
+             not reach the list"
         );
     }
 
@@ -678,5 +685,69 @@ fn no_command_arm_is_only_a_comment() {
         checked >= 24,
         "only {checked} command arms were examined; the check has stopped \
          finding them"
+    );
+}
+
+/// Only the primary button activates what it lands on, on every host.
+///
+/// Every host activated a widget on `MouseEvent::is_click`, which matches any
+/// button: a right-click on a `Button` pressed it. Nobody noticed on the
+/// desktop. On a phone a long press is a secondary click (it asks for a
+/// context menu), and holding a finger on a button pressed it.
+#[test]
+fn only_the_primary_button_activates() {
+    for (name, file) in [
+        ("the default backend", "src/runtime/mod.rs"),
+        ("the agpu backend", "src/backend/agpu_backend.rs"),
+        ("the headless driver", "src/agent/driver.rs"),
+    ] {
+        let text = source(file);
+        assert!(
+            text.contains("is_primary_click()"),
+            "{name} does not ask whether a click is the primary button's"
+        );
+        assert!(
+            !text.contains("is_click()"),
+            "{name} activates on `is_click()`, which is any button, so a \
+             right-click or a long press presses what it lands on"
+        );
+    }
+}
+
+/// The phone host has no input path of its own.
+///
+/// A touch becomes mouse events in `mobile::TouchInterpreter` and is then
+/// handled by the default backend's own frame, the one the desktop runs. A
+/// host that activated or scrolled anything itself would be a fourth copy of
+/// that path, and the copies are what diverge. (`MobileShell` does hit-test,
+/// to tell whether a finger landed on something draggable; that decides how
+/// to read the touch, not what it does.)
+#[test]
+fn the_phone_host_reuses_the_desktop_frame() {
+    let shell = source("src/backend/mobile.rs");
+    assert!(
+        shell.contains("self.app.frame(ctx)"),
+        "MobileShell no longer runs the default backend's frame"
+    );
+    assert!(
+        shell.contains("TouchInterpreter"),
+        "MobileShell no longer reads touch through the shared interpreter"
+    );
+    for (name, file) in [
+        ("MobileShell", "src/backend/mobile.rs"),
+        ("the mobile host", "src/backend/mobile_host.rs"),
+    ] {
+        let text = source(file);
+        for private_path in ["apply_primary_at(", "apply_scroll_under("] {
+            assert!(
+                !text.contains(private_path),
+                "{name} calls `{private_path}` itself: a second input path \
+                 beside the one in `DeweyApp::frame`"
+            );
+        }
+    }
+    assert!(
+        source("src/backend/mobile_host.rs").contains("self.shell.touch("),
+        "the mobile host no longer hands touch to MobileShell"
     );
 }
