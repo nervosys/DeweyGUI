@@ -42,6 +42,7 @@ import argparse
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -94,6 +95,20 @@ def newest(directory: Path, prefix: str = "") -> Path | None:
     return max(found, key=key) if found else None
 
 
+def platform_level(name: str) -> tuple[int, int, int] | None:
+    """(API, minor, plain-over-extension) for a `platforms/` directory name.
+
+    >>> platform_level("android-35"), platform_level("android-37.0")
+    ((35, 0, 1), (37, 0, 1))
+    >>> platform_level("android-35-ext15"), platform_level("android-Baklava")
+    ((35, 0, 0), None)
+    """
+    m = re.fullmatch(r"android-(\d+)(?:\.(\d+))?(-ext\d+)?", name)
+    if not m:
+        return None
+    return int(m.group(1)), int(m.group(2) or 0), 0 if m.group(3) else 1
+
+
 # ── Android ──────────────────────────────────────────────────────────────────
 
 
@@ -131,14 +146,24 @@ class Sdk:
         platforms = self.root / "platforms"
         if not platforms.is_dir():
             return None
-        jars = [p for p in platforms.iterdir() if (p / "android.jar").exists()]
-        if not jars:
+        # Names seen: android-35, android-37.0, and android-35-ext15, an
+        # extension-SDK variant of API 35 that GitHub's runners install. The
+        # last one broke the first version of this, which read everything
+        # after the final dash as a number. Anything that does not parse is
+        # skipped; at equal API the plain platform wins over an extension.
+        candidates = [
+            (level, p)
+            for p in platforms.iterdir()
+            if (p / "android.jar").exists() and (level := platform_level(p.name))
+        ]
+        if not candidates:
             return None
-        return max(jars, key=lambda p: float(p.name.split("-")[-1]))
+        return max(candidates, key=lambda c: c[0])[1]
 
     @property
     def api(self) -> int:
-        return int(float(self.platform.name.split("-")[-1])) if self.platform else 0
+        level = platform_level(self.platform.name) if self.platform else None
+        return level[0] if level else 0
 
     def tool(self, name: str) -> Path:
         if name == "adb":
