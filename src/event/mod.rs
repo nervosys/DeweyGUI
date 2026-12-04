@@ -166,6 +166,18 @@ impl MouseEvent {
         matches!(self.kind, MouseEventKind::Click(_))
     }
 
+    /// Whether this is a press of the primary button — the one that activates
+    /// what it lands on.
+    ///
+    /// Every host activated a widget on [`is_click`](Self::is_click), which is
+    /// any button, so a right-click on a `Button` pressed it. The secondary
+    /// button asks for a context menu, and so does a long press on a phone,
+    /// which arrives as one: holding a finger on a button to see what it
+    /// offered pressed it.
+    pub fn is_primary_click(&self) -> bool {
+        matches!(self.kind, MouseEventKind::Click(MouseButton::Left))
+    }
+
     pub fn is_drag(&self) -> bool {
         matches!(self.kind, MouseEventKind::Drag(_))
     }
@@ -315,6 +327,34 @@ impl HitMap {
             .filter(|e| e.bounds.contains(pos))
             .max_by_key(|e| e.z_order)
             .map(|e| e.agent_id.as_ref())
+    }
+
+    /// Every widget at `pos`, topmost first, each once.
+    ///
+    /// [`hit_test`](Self::hit_test) answers "what does a click land on", which
+    /// is one widget. A wheel turn or a finger dragged over a list asks a
+    /// different question — "what here scrolls" — and the answer is usually
+    /// not the topmost thing: a `ScrollArea` registers at z 0 and the rows in
+    /// it at z 1, so asking `hit_test` sent every turn over a row to the row,
+    /// which does not scroll, and the region scrolled only over its gaps.
+    #[must_use]
+    pub fn hits(&self, pos: Position) -> Vec<&str> {
+        let mut under: Vec<(usize, &HitEntry)> = self.entries[self.clickable_from()..]
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.bounds.contains(pos))
+            .collect();
+        // Highest z first; among equals the later registration, which is what
+        // was drawn on top.
+        under.sort_by(|(ia, a), (ib, b)| b.z_order.cmp(&a.z_order).then(ib.cmp(ia)));
+        let mut seen: Vec<&str> = Vec::with_capacity(under.len());
+        for (_, e) in under {
+            let id = e.agent_id.as_ref();
+            if !seen.contains(&id) {
+                seen.push(id);
+            }
+        }
+        seen
     }
 }
 

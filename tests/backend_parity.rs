@@ -529,10 +529,17 @@ fn every_host_routes_a_wheel_turn() {
             text.contains("MouseEventKind::Scroll{delta_x,delta_y}"),
             "{name} does not look at a wheel turn at all"
         );
+        // `apply_scroll_under(`, the one routing every host shares: it walks
+        // everything under the pointer, topmost first, so a turn over a
+        // `ScrollArea`'s rows reaches the area beneath them. Routing to the
+        // single topmost hit, as every host did before, found a row, which
+        // is not scrollable, and stopped: a list whose rows are buttons
+        // scrolled only in the gaps between them.
         assert!(
-            text.contains("apply_scroll_at(") || text.contains("dispatch_scroll("),
-            "{name} sees a wheel turn and never routes it to a widget, so a \
-             scrollable region does not scroll under the pointer on it"
+            text.contains("apply_scroll_under("),
+            "{name} does not route a wheel turn through \
+             `Handlers::apply_scroll_under`, so a turn over a list's rows does \
+             not reach the list"
         );
     }
 
@@ -679,4 +686,207 @@ fn no_command_arm_is_only_a_comment() {
         "only {checked} command arms were examined; the check has stopped \
          finding them"
     );
+}
+
+/// Only the primary button activates what it lands on, on every host.
+///
+/// Every host activated a widget on `MouseEvent::is_click`, which matches any
+/// button: a right-click on a `Button` pressed it. Nobody noticed on the
+/// desktop. On a phone a long press is a secondary click (it asks for a
+/// context menu), and holding a finger on a button pressed it.
+#[test]
+fn only_the_primary_button_activates() {
+    for (name, file) in [
+        ("the default backend", "src/runtime/mod.rs"),
+        ("the agpu backend", "src/backend/agpu_backend.rs"),
+        ("the headless driver", "src/agent/driver.rs"),
+    ] {
+        let text = source(file);
+        assert!(
+            text.contains("is_primary_click()"),
+            "{name} does not ask whether a click is the primary button's"
+        );
+        assert!(
+            !text.contains("is_click()"),
+            "{name} activates on `is_click()`, which is any button, so a \
+             right-click or a long press presses what it lands on"
+        );
+    }
+}
+
+/// The phone host has no input path of its own.
+///
+/// A touch becomes mouse events in `mobile::TouchInterpreter` and is then
+/// handled by the default backend's own frame, the one the desktop runs. A
+/// host that activated or scrolled anything itself would be a fourth copy of
+/// that path, and the copies are what diverge. (`MobileShell` does hit-test,
+/// to tell whether a finger landed on something draggable; that decides how
+/// to read the touch, not what it does.)
+#[test]
+fn the_phone_host_reuses_the_desktop_frame() {
+    let shell = source("src/backend/mobile.rs");
+    assert!(
+        shell.contains("self.app.frame(ctx)"),
+        "MobileShell no longer runs the default backend's frame"
+    );
+    assert!(
+        shell.contains("TouchInterpreter"),
+        "MobileShell no longer reads touch through the shared interpreter"
+    );
+    for (name, file) in [
+        ("MobileShell", "src/backend/mobile.rs"),
+        ("the mobile host", "src/backend/mobile_host.rs"),
+    ] {
+        let text = source(file);
+        for private_path in ["apply_primary_at(", "apply_scroll_under("] {
+            assert!(
+                !text.contains(private_path),
+                "{name} calls `{private_path}` itself: a second input path \
+                 beside the one in `DeweyApp::frame`"
+            );
+        }
+    }
+    assert!(
+        source("src/backend/mobile_host.rs").contains("self.shell.touch("),
+        "the mobile host no longer hands touch to MobileShell"
+    );
+}
+
+/// Every host runs a task off the UI thread, through the one shared inbox.
+///
+/// Every host ran `Command::Task` inside `update`, under a doc comment saying
+/// it was asynchronous: a task that slept froze the window, `TaskWithTimeout`
+/// blocked the frame for its whole timeout, and `TaskCancellable` finished
+/// before anyone could hold its token. The three copies agreed with each
+/// other, which is why no parity check caught it.
+#[test]
+fn every_host_runs_tasks_off_the_ui_thread() {
+    for (name, file, drains) in [
+        ("the default backend", "src/runtime/mod.rs", "take_posted()"),
+        (
+            "the agpu backend",
+            "src/backend/agpu_backend.rs",
+            "inbox.drain()",
+        ),
+        (
+            "the headless driver",
+            "src/agent/driver.rs",
+            "take_posted()",
+        ),
+    ] {
+        let text: String = source(file)
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        assert!(
+            text.contains("inbox().start(cmd)") || text.contains("inbox.start(cmd)"),
+            "{name} does not hand task commands to the shared inbox"
+        );
+        for inline in [
+            "letmsg=task();",
+            "letmsg=task(token);",
+            "recv_timeout(timeout)",
+        ] {
+            assert!(
+                !text.contains(inline),
+                "{name} runs a task on the UI thread again (`{inline}`)"
+            );
+        }
+        assert!(
+            text.contains(drains),
+            "{name} never delivers what tasks post, so their results never arrive"
+        );
+    }
+}
+
+/// The clipboard and dialog commands are carried out by the shared inbox,
+/// which the check above already holds every host to. What a host still
+/// decides is which backends its platform has, and a host that forgot to say
+/// would answer every paste with nothing and every dialog as cancelled.
+#[test]
+fn every_host_provides_a_clipboard_and_dialogs() {
+    for (name, file, services) in [
+        (
+            "the default backend",
+            "src/runtime/mod.rs",
+            "provide(Services::native(",
+        ),
+        (
+            "the agpu backend",
+            "src/backend/agpu_backend.rs",
+            "provide(crate::runtime::Services::native(",
+        ),
+        (
+            "the headless driver",
+            "src/agent/driver.rs",
+            "provide(crate::runtime::Services::headless())",
+        ),
+        (
+            "the phone host",
+            "src/backend/mobile_host.rs",
+            "clipboard:std::sync::Arc::new(AndroidClipboard",
+        ),
+    ] {
+        let text: String = source(file)
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        let services: String = services.chars().filter(|c| !c.is_whitespace()).collect();
+        assert!(
+            text.contains(&services),
+            "{name} does not give the inbox its platform's clipboard and dialogs"
+        );
+    }
+}
+
+/// Android's host provides notifications of its own, as it does a clipboard:
+/// without them `Services::native` refuses every one on a phone.
+#[test]
+fn the_phone_host_provides_notifications() {
+    let text: String = source("src/backend/mobile_host.rs")
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    assert!(
+        text.contains("notifications:std::sync::Arc::new(AndroidNotifications"),
+        "the phone host no longer gives the inbox Android's notifications"
+    );
+}
+
+/// `on_notification_tap` on every builder: an application that sets it on
+/// `Program` and moves to `AgpuProgram`, or tests through the driver, should
+/// not find it missing.
+#[test]
+fn every_host_takes_a_notification_tap_handler() {
+    for path in [
+        "src/runtime/mod.rs",
+        "src/backend/agpu_backend.rs",
+        "src/agent/driver.rs",
+    ] {
+        assert!(
+            source(path).contains("pub fn on_notification_tap("),
+            "{path} has no on_notification_tap"
+        );
+    }
+}
+
+/// A tap on a running Android application arrives through
+/// `DeweyActivity.onNewIntent` calling a native method the library
+/// registers by name and signature. Java cannot check either against the
+/// Rust, and a mismatch fails only on a device, as a log line; so this does.
+#[test]
+fn deweyactivity_and_the_library_agree_on_the_native_method() {
+    let java = source("scripts/android/DeweyActivity.java");
+    let host = source("src/backend/mobile_host.rs");
+    let script = source("scripts/mobile.py");
+    assert!(java.contains("private native void deweyIntent(Intent intent);"));
+    assert!(java.contains("protected void onNewIntent(Intent intent)"));
+    assert!(host.contains(r#"jni_str!("deweyIntent")"#));
+    assert!(host.contains(r#"jni_str!("(Landroid/content/Intent;)V")"#));
+    assert!(host.contains("android_taps::install(&android_app, self.inbox.taps());"));
+    // The class mobile.py names in the manifest is the one the source declares.
+    assert!(java.contains("package ai.nervosys.dewey;"));
+    assert!(java.contains("public class DeweyActivity extends NativeActivity"));
+    assert!(script.contains(r#"DEWEY_ACTIVITY = "ai.nervosys.dewey.DeweyActivity""#));
+    assert!(script.contains(r#""scripts" / "android" / "DeweyActivity.java""#));
 }

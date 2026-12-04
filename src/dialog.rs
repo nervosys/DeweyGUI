@@ -1,13 +1,25 @@
-//! Native file dialog abstraction for Dewey.
+//! Open, save and message dialogs.
 //!
-//! **This module is types only.** It defines [`DialogBackend`] and the values
-//! it trades in; it ships no platform implementation, and the runtime does not
-//! call one. An application that wants a native file dialog implements the
-//! trait itself — over `rfd` or similar — and calls it from its own
-//! `Model::update`.
+//! An application asks for one with [`Command::open_file`],
+//! [`Command::save_file`] or [`Command::message_box`]; the dialog runs on a
+//! task thread, so the window keeps drawing behind it, and the answer arrives
+//! as a message.
 //!
-//! [`NullDialogBackend`] exists for tests and for a build that should not open
-//! a dialog; it answers every request with nothing.
+//! Which [`DialogBackend`] answers is the host's choice. With the `dialogs`
+//! feature, a desktop window uses `NativeDialogBackend`: the system's own
+//! dialogs on Windows and macOS, and the XDG desktop portal on Linux.
+//! Everything else — the headless driver, a phone, a build without the
+//! feature — uses [`NullDialogBackend`], which answers as if the user had
+//! cancelled. [`Program::with_dialogs`] replaces the host's choice, which is
+//! how a test answers a dialog.
+//!
+//! Until the unreleased version this module was types only, and the runtime
+//! never called a backend.
+//!
+//! [`Command::open_file`]: crate::runtime::Command::open_file
+//! [`Command::save_file`]: crate::runtime::Command::save_file
+//! [`Command::message_box`]: crate::runtime::Command::message_box
+//! [`Program::with_dialogs`]: crate::runtime::Program::with_dialogs
 
 use std::path::PathBuf;
 
@@ -169,6 +181,107 @@ pub trait DialogBackend {
 
     /// Show a message box. Returns the user's response.
     fn message_box(&self, config: &MessageBox) -> MessageBoxResult;
+}
+
+impl<T: DialogBackend + ?Sized> DialogBackend for std::sync::Arc<T> {
+    fn open_file(&self, config: &OpenFileDialog) -> Vec<PathBuf> {
+        (**self).open_file(config)
+    }
+
+    fn save_file(&self, config: &SaveFileDialog) -> Option<PathBuf> {
+        (**self).save_file(config)
+    }
+
+    fn message_box(&self, config: &MessageBox) -> MessageBoxResult {
+        (**self).message_box(config)
+    }
+}
+
+/// The platform's own dialogs, over `rfd`. Desktop only, with the `dialogs`
+/// feature.
+///
+/// Each dialog runs on the task thread that asked for it. It has no parent
+/// window — the window handle cannot leave the UI thread — so it is not
+/// modal: the application keeps drawing and taking input while it is open,
+/// and can open a second. On Linux it needs a desktop portal at runtime, and
+/// `zenity` for message boxes; without them a dialog answers as cancelled.
+#[cfg(all(
+    feature = "dialogs",
+    not(any(target_os = "android", target_os = "ios", target_arch = "wasm32"))
+))]
+#[derive(Debug, Default, Clone, Copy)]
+pub struct NativeDialogBackend;
+
+#[cfg(all(
+    feature = "dialogs",
+    not(any(target_os = "android", target_os = "ios", target_arch = "wasm32"))
+))]
+impl NativeDialogBackend {
+    fn file_dialog(title: &str, path: &Option<PathBuf>, filters: &[FileFilter]) -> rfd::FileDialog {
+        let mut dialog = rfd::FileDialog::new();
+        if !title.is_empty() {
+            dialog = dialog.set_title(title);
+        }
+        if let Some(path) = path {
+            dialog = dialog.set_directory(path);
+        }
+        for filter in filters {
+            dialog = dialog.add_filter(&filter.name, &filter.extensions);
+        }
+        dialog
+    }
+}
+
+#[cfg(all(
+    feature = "dialogs",
+    not(any(target_os = "android", target_os = "ios", target_arch = "wasm32"))
+))]
+impl DialogBackend for NativeDialogBackend {
+    fn open_file(&self, config: &OpenFileDialog) -> Vec<PathBuf> {
+        let dialog = Self::file_dialog(&config.title, &config.default_path, &config.filters);
+        let picked = match (config.directory, config.multiple) {
+            (true, true) => dialog.pick_folders(),
+            (true, false) => dialog.pick_folder().map(|p| vec![p]),
+            (false, true) => dialog.pick_files(),
+            (false, false) => dialog.pick_file().map(|p| vec![p]),
+        };
+        picked.unwrap_or_default()
+    }
+
+    fn save_file(&self, config: &SaveFileDialog) -> Option<PathBuf> {
+        let mut dialog = Self::file_dialog(&config.title, &config.default_path, &config.filters);
+        if !config.default_name.is_empty() {
+            dialog = dialog.set_file_name(&config.default_name);
+        }
+        dialog.save_file()
+    }
+
+    fn message_box(&self, config: &MessageBox) -> MessageBoxResult {
+        let buttons = if config.show_cancel {
+            rfd::MessageButtons::OkCancel
+        } else {
+            rfd::MessageButtons::Ok
+        };
+        let answer = rfd::MessageDialog::new()
+            .set_title(&config.title)
+            .set_description(&config.message)
+            .set_buttons(buttons)
+            .show();
+        match answer {
+            rfd::MessageDialogResult::Ok => MessageBoxResult::Ok,
+            rfd::MessageDialogResult::Yes => MessageBoxResult::Yes,
+            rfd::MessageDialogResult::No => MessageBoxResult::No,
+            // Closing the box without choosing counts as cancelling it; a box
+            // with only OK has nothing else to report.
+            rfd::MessageDialogResult::Cancel | rfd::MessageDialogResult::Custom(_) => {
+                if config.show_cancel {
+                    MessageBoxResult::Cancel
+                } else {
+                    MessageBoxResult::Ok
+                }
+            }
+        }
+    }
 }
 
 /// A stub dialog backend that always returns "cancelled" (for headless mode).

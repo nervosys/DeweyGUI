@@ -212,6 +212,15 @@ pub enum InjectedEvent {
     /// A window resize event.
     #[serde(rename = "resize")]
     Resize { width: f32, height: f32 },
+    /// Something that happens to a mobile application: `back`, `suspend`,
+    /// `resume` or `low_memory`.
+    ///
+    /// Delivered through `Model::handle_mobile` exactly as a phone delivers
+    /// it, including the default — an unhandled `back` ends the application —
+    /// so Back handling and state saving on suspend can be tested by an agent
+    /// on any host, with no device.
+    #[serde(rename = "mobile")]
+    Mobile { event: String },
 }
 
 /// A rectangle limiting which widgets a tree reply describes.
