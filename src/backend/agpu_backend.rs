@@ -422,6 +422,15 @@ impl<M: Model + 'static> AgpuProgram<M> {
         self
     }
 
+    /// The same as [`Program::on_notification_tap`](crate::runtime::Program::on_notification_tap).
+    pub fn on_notification_tap(
+        self,
+        handler: impl Fn(String) -> M::Msg + Send + Sync + 'static,
+    ) -> Self {
+        self.inbox.set_tap_handler(Arc::new(handler));
+        self
+    }
+
     /// Override the default program options.
     pub fn with_options(mut self, options: ProgramOptions) -> Self {
         self.options = options;
@@ -977,7 +986,8 @@ impl<M: Model + 'static> RunningApp<M> {
             | Command::OpenFile { .. }
             | Command::SaveFile { .. }
             | Command::ShowMessage { .. }
-            | Command::Notify(_) => unreachable!("carried out by the inbox above"),
+            | Command::Notify(_)
+            | Command::CancelNotification(_) => unreachable!("carried out by the inbox above"),
         }
     }
 }

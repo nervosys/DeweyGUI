@@ -264,7 +264,9 @@ mod notifications {
     use super::{Duration, Instant, egui, input};
     use dewey::agent::driver::HeadlessDriver;
     use dewey::backend::mobile::MobileShell;
-    use dewey::notification::{Notification, NotificationLog};
+    use dewey::notification::{
+        LockScreen, Notification, NotificationBackend, NotificationLog, NotificationTaps,
+    };
     use dewey::prelude::*;
     use std::sync::Arc;
 
@@ -331,5 +333,116 @@ mod notifications {
             sent_within(&log, Duration::from_secs(5)),
             vec![Notification::new("Reminder").body("Water the plants")]
         );
+    }
+
+    /// IronChat's case: one notification per conversation, replaced as
+    /// messages arrive, opened by a tap, cancelled once read.
+    #[derive(Default)]
+    struct Chats {
+        open: Option<String>,
+    }
+
+    #[derive(Debug)]
+    enum ChatMsg {
+        Incoming { chat: String, count: u32 },
+        Open(String),
+    }
+
+    impl Model for Chats {
+        type Msg = ChatMsg;
+        fn update(&mut self, msg: ChatMsg) -> Command<ChatMsg> {
+            match msg {
+                ChatMsg::Incoming { chat, count } => Command::notify(
+                    Notification::new(format!("{count} new messages"))
+                        .tag(chat)
+                        .lock_screen(LockScreen::Redacted("New message".into())),
+                ),
+                ChatMsg::Open(chat) => {
+                    self.open = Some(chat.clone());
+                    Command::cancel_notification(chat)
+                }
+            }
+        }
+        fn view(&self, _: &mut Frame<'_>) {}
+    }
+
+    fn incoming(chat: &str, count: u32) -> ChatMsg {
+        ChatMsg::Incoming {
+            chat: chat.into(),
+            count,
+        }
+    }
+
+    #[test]
+    fn a_tag_replaces_a_tap_opens_and_reading_cancels() {
+        let log = Arc::new(NotificationLog::new());
+        let mut d = HeadlessDriver::new(Chats::default(), 200.0, 100.0)
+            .with_notifications(Arc::clone(&log))
+            .on_notification_tap(ChatMsg::Open);
+        for msg in [incoming("a", 1), incoming("a", 2), incoming("b", 1)] {
+            d.sender().send(msg);
+            // One at a time: each notification is shown on a task thread,
+            // and a replacement has to arrive after what it replaces.
+            assert!(d.wait_for_tasks(Duration::from_secs(5)));
+        }
+        let showing: Vec<_> = log.showing().into_iter().map(|n| n.title).collect();
+        assert_eq!(showing, ["2 new messages", "1 new messages"]);
+        assert_eq!(
+            log.sent()[0].lock_screen,
+            LockScreen::Redacted("New message".into())
+        );
+
+        assert!(d.tap_notification("a"));
+        assert_eq!(d.model().open.as_deref(), Some("a"));
+        assert!(d.wait_for_tasks(Duration::from_secs(5)));
+        assert_eq!(log.cancelled(), ["a"]);
+        assert_eq!(
+            log.showing().into_iter().map(|n| n.tag).collect::<Vec<_>>(),
+            [Some("b".to_string())]
+        );
+    }
+
+    #[test]
+    fn a_tap_with_no_handler_delivers_nothing() {
+        let mut d = HeadlessDriver::new(Chats::default(), 200.0, 100.0);
+        assert!(!d.tap_notification("a"));
+        assert_eq!(d.model().open, None);
+    }
+
+    /// A backend that reports a tap on everything it shows, at once, from
+    /// the task thread — as a platform callback would, from its own.
+    struct TappedAtOnce;
+
+    impl NotificationBackend for TappedAtOnce {
+        fn notify(&self, n: &Notification, taps: &NotificationTaps) -> bool {
+            if let Some(tag) = &n.tag {
+                taps.tapped(tag.clone());
+            }
+            true
+        }
+    }
+
+    #[test]
+    fn a_tap_a_backend_reports_reaches_the_window_s_update() {
+        let program = Program::new(Chats::default())
+            .with_options(ProgramOptions {
+                tick_rate: None,
+                width: 400.0,
+                height: 300.0,
+                ..ProgramOptions::default()
+            })
+            .with_notifications(TappedAtOnce)
+            .on_notification_tap(ChatMsg::Open);
+        program.sender().send(incoming("c7f3a1", 1));
+        let ctx = egui::Context::default();
+        let mut shell = MobileShell::new(program, &ctx);
+        let mut clock = Duration::ZERO;
+        let until = Instant::now() + Duration::from_secs(5);
+        while shell.model().open.is_none() && Instant::now() < until {
+            shell.run(&ctx, input(), clock);
+            clock += Duration::from_millis(16);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(shell.model().open.as_deref(), Some("c7f3a1"));
     }
 }

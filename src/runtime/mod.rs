@@ -148,9 +148,12 @@ pub enum Command<Msg> {
         message: crate::dialog::MessageBox,
         on_close: Box<dyn FnOnce(crate::dialog::MessageBoxResult) -> Msg + Send>,
     },
-    /// Show a system notification, on a task thread. Nothing comes back. See
+    /// Show a system notification, on a task thread. Nothing comes back; a
+    /// tap on a tagged one reaches [`Program::on_notification_tap`]. See
     /// [`crate::notification`] for where it appears.
     Notify(crate::notification::Notification),
+    /// Remove the notification with this tag, if one is showing.
+    CancelNotification(String),
 }
 
 impl<Msg> Command<Msg> {
@@ -229,6 +232,19 @@ impl<Msg> Command<Msg> {
         Self::Notify(notification)
     }
 
+    /// Remove the notification tagged `tag`, if one is showing: once the
+    /// chat it announced has been read, say.
+    /// [`Command::CancelNotification`].
+    ///
+    /// ```
+    /// use dewey::prelude::*;
+    ///
+    /// let read: Command<()> = Command::cancel_notification("c7f3a1");
+    /// ```
+    pub fn cancel_notification(tag: impl Into<String>) -> Self {
+        Self::CancelNotification(tag.into())
+    }
+
     /// Show a message box, and deliver `then(button)`.
     pub fn message_box(
         message: crate::dialog::MessageBox,
@@ -287,6 +303,9 @@ impl<Msg: std::fmt::Debug> std::fmt::Debug for Command<Msg> {
             Self::OpenFile { dialog, .. } => f.debug_tuple("OpenFile").field(dialog).finish(),
             Self::SaveFile { dialog, .. } => f.debug_tuple("SaveFile").field(dialog).finish(),
             Self::Notify(n) => f.debug_tuple("Notify").field(n).finish(),
+            Self::CancelNotification(tag) => {
+                f.debug_tuple("CancelNotification").field(tag).finish()
+            }
             Self::ShowMessage { message, .. } => {
                 f.debug_tuple("ShowMessage").field(message).finish()
             }
@@ -1378,6 +1397,47 @@ impl<M: Model + 'static> Program<M> {
         self
     }
 
+    /// What a tap on a tagged notification means: `handler` is given the
+    /// tag, and the message it returns reaches `update` — on whichever
+    /// platform reports taps (see [`crate::notification`]). Without one, a
+    /// tap only brings the application forward.
+    ///
+    /// ```no_run
+    /// use dewey::notification::Notification;
+    /// use dewey::prelude::*;
+    ///
+    /// # #[derive(Default)] struct Chat { open: Option<String> }
+    /// #[derive(Debug)]
+    /// enum Msg { Incoming { chat: String }, Open(String) }
+    /// impl Model for Chat {
+    ///     type Msg = Msg;
+    ///     fn update(&mut self, msg: Msg) -> Command<Msg> {
+    ///         match msg {
+    ///             // Tagged by conversation: a second message replaces the first.
+    ///             Msg::Incoming { chat } => {
+    ///                 Command::notify(Notification::new("New message").tag(chat))
+    ///             }
+    ///             Msg::Open(chat) => {
+    ///                 self.open = Some(chat.clone());
+    ///                 Command::cancel_notification(chat)
+    ///             }
+    ///         }
+    ///     }
+    ///     fn view(&self, _: &mut Frame<'_>) {}
+    /// }
+    /// Program::new(Chat::default())
+    ///     .on_notification_tap(Msg::Open)
+    ///     .run()
+    ///     .unwrap();
+    /// ```
+    pub fn on_notification_tap(
+        self,
+        handler: impl Fn(String) -> M::Msg + Send + Sync + 'static,
+    ) -> Self {
+        self.inbox.set_tap_handler(std::sync::Arc::new(handler));
+        self
+    }
+
     /// Serve the agent protocol on stdin/stdout while the window is open.
     ///
     /// Until this existed an application was agent-driven or windowed and
@@ -1961,7 +2021,8 @@ impl<M: Model + 'static> DeweyApp<M> {
             | Command::OpenFile { .. }
             | Command::SaveFile { .. }
             | Command::ShowMessage { .. }
-            | Command::Notify(_) => unreachable!("carried out by the inbox above"),
+            | Command::Notify(_)
+            | Command::CancelNotification(_) => unreachable!("carried out by the inbox above"),
         }
     }
 }

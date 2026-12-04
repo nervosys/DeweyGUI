@@ -61,7 +61,9 @@
 - **Notifications** — `Command::notify`: toasts, Notification Center and the
   freedesktop service behind the `notifications` feature, `NotificationManager`
   on Android (asking for the permission when it is needed), a log in the
-  headless driver. A tap opens the application; it does not reach `update`
+  headless driver. A tagged notification replaces the last one with its tag,
+  can be cancelled, and reports a tap to `Program::on_notification_tap`
+  (Android and Linux); `LockScreen` chooses what a locked phone shows
 - **Multi-Window** — `WindowManager` tracks windows in memory. It does not
   create or raise real ones; use the window commands above for that
 - **Drag & Drop** — Files dropped on the window arrive as `Event::FileDrop` on

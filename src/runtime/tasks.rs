@@ -24,13 +24,17 @@ use super::Command;
 use super::services::{Dialogs, Services};
 use crate::clipboard::{ClipboardBackend, NoClipboard};
 use crate::dialog::NullDialogBackend;
-use crate::notification::{NoNotifications, NotificationBackend};
+use crate::notification::{NoNotifications, NotificationBackend, NotificationTaps};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 type Waker = Arc<dyn Fn() + Send + Sync>;
+
+/// What the application makes of a tap on a notification: its tag, turned
+/// into a message for `update`.
+pub(crate) type TapHandler<Msg> = Arc<dyn Fn(String) -> Msg + Send + Sync>;
 
 /// Messages waiting for the UI thread, from tasks and from [`MsgSender`]s.
 pub(crate) struct Inbox<Msg> {
@@ -53,6 +57,8 @@ pub(crate) struct Inbox<Msg> {
     dialogs: Mutex<Option<Dialogs>>,
     /// Who shows `Notify`. Likewise.
     notifications: Mutex<Option<Arc<dyn NotificationBackend>>>,
+    /// The application's `on_notification_tap`, if it gave one.
+    on_tap: Mutex<Option<TapHandler<Msg>>>,
 }
 
 impl<Msg: Send + 'static> Inbox<Msg> {
@@ -66,6 +72,7 @@ impl<Msg: Send + 'static> Inbox<Msg> {
             clipboard: Mutex::new(None),
             dialogs: Mutex::new(None),
             notifications: Mutex::new(None),
+            on_tap: Mutex::new(None),
         })
     }
 
@@ -84,6 +91,43 @@ impl<Msg: Send + 'static> Inbox<Msg> {
         *self.notifications.lock().unwrap_or_else(|e| e.into_inner()) = Some(notifications);
     }
 
+    /// Turn a tap on a tagged notification into this message.
+    pub(crate) fn set_tap_handler(&self, handler: TapHandler<Msg>) {
+        *self.on_tap.lock().unwrap_or_else(|e| e.into_inner()) = Some(handler);
+    }
+
+    /// The message a tap on the notification tagged `tag` means, if the
+    /// application said what it means.
+    pub(crate) fn tap_message(&self, tag: String) -> Option<Msg> {
+        let handler = self
+            .on_tap
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        match handler {
+            Some(handler) => Some(handler(tag)),
+            None => {
+                log::debug!("a notification was tapped and no on_notification_tap was given");
+                None
+            }
+        }
+    }
+
+    /// Where a backend reports taps: posted here as the application's
+    /// message, from whatever thread the platform reports them on. Holds the
+    /// inbox weakly, so a platform callback that outlives the application
+    /// posts into nothing rather than keeping it alive.
+    pub(crate) fn taps(self: &Arc<Self>) -> NotificationTaps {
+        let inbox = Arc::downgrade(self);
+        NotificationTaps::new(move |tag| {
+            if let Some(inbox) = inbox.upgrade() {
+                if let Some(msg) = inbox.tap_message(tag) {
+                    inbox.post(msg);
+                }
+            }
+        })
+    }
+
     /// The host's backends, for each service the application has not set.
     pub(crate) fn provide(&self, services: Services) {
         self.clipboard
@@ -100,7 +144,7 @@ impl<Msg: Send + 'static> Inbox<Msg> {
             .get_or_insert(services.notifications);
     }
 
-    fn notifications(&self) -> Arc<dyn NotificationBackend> {
+    pub(crate) fn notifications(&self) -> Arc<dyn NotificationBackend> {
         let notifications = self.notifications.lock().unwrap_or_else(|e| e.into_inner());
         notifications
             .clone()
@@ -340,10 +384,18 @@ impl<Msg: Send + 'static> Inbox<Msg> {
                 None
             }
             Command::Notify(notification) => {
-                // Nothing comes back: a notification is shown and forgotten.
+                // Nothing comes back now; a tap on it, later, through `taps`.
+                let notifications = self.notifications();
+                let taps = self.taps();
+                self.spawn(move || {
+                    notifications.notify(&notification, &taps);
+                });
+                None
+            }
+            Command::CancelNotification(tag) => {
                 let notifications = self.notifications();
                 self.spawn(move || {
-                    notifications.notify(&notification);
+                    notifications.cancel(&tag);
                 });
                 None
             }

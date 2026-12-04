@@ -852,3 +852,41 @@ fn the_phone_host_provides_notifications() {
         "the phone host no longer gives the inbox Android's notifications"
     );
 }
+
+/// `on_notification_tap` on every builder: an application that sets it on
+/// `Program` and moves to `AgpuProgram`, or tests through the driver, should
+/// not find it missing.
+#[test]
+fn every_host_takes_a_notification_tap_handler() {
+    for path in [
+        "src/runtime/mod.rs",
+        "src/backend/agpu_backend.rs",
+        "src/agent/driver.rs",
+    ] {
+        assert!(
+            source(path).contains("pub fn on_notification_tap("),
+            "{path} has no on_notification_tap"
+        );
+    }
+}
+
+/// A tap on a running Android application arrives through
+/// `DeweyActivity.onNewIntent` calling a native method the library
+/// registers by name and signature. Java cannot check either against the
+/// Rust, and a mismatch fails only on a device, as a log line; so this does.
+#[test]
+fn deweyactivity_and_the_library_agree_on_the_native_method() {
+    let java = source("scripts/android/DeweyActivity.java");
+    let host = source("src/backend/mobile_host.rs");
+    let script = source("scripts/mobile.py");
+    assert!(java.contains("private native void deweyIntent(Intent intent);"));
+    assert!(java.contains("protected void onNewIntent(Intent intent)"));
+    assert!(host.contains(r#"jni_str!("deweyIntent")"#));
+    assert!(host.contains(r#"jni_str!("(Landroid/content/Intent;)V")"#));
+    assert!(host.contains("android_taps::install(&android_app, self.inbox.taps());"));
+    // The class mobile.py names in the manifest is the one the source declares.
+    assert!(java.contains("package ai.nervosys.dewey;"));
+    assert!(java.contains("public class DeweyActivity extends NativeActivity"));
+    assert!(script.contains(r#"DEWEY_ACTIVITY = "ai.nervosys.dewey.DeweyActivity""#));
+    assert!(script.contains(r#""scripts" / "android" / "DeweyActivity.java""#));
+}

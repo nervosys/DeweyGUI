@@ -26,6 +26,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Notification tags.** `Notification::tag(id)`: a newer notification with
+  the tag replaces the one showing, `Command::cancel_notification(id)`
+  removes it, and a tap on it reaches `update` through
+  `Program::on_notification_tap` (also on `AgpuProgram` and
+  `HeadlessDriver`). Android and Linux; Windows and macOS ignore the tag.
+  `Notification::lock_screen(LockScreen::Redacted(text) | Hidden | Show)`
+  sets Android's lock-screen visibility. `NotificationLog` gains `showing()`
+  and `cancelled()`, and `HeadlessDriver::tap_notification` taps one in a
+  test. `NotificationBackend::notify` now takes a `NotificationTaps` to
+  report taps through, and the trait gains `cancel`, defaulting to `false`.
+- `scripts/mobile.py` compiles `scripts/android/DeweyActivity.java` when it
+  finds a JDK and makes it the application's activity: `NativeActivity`
+  plus the `onNewIntent` a running application hears a tap through.
 - `Command::Stream` and `MsgSender`: a closure on its own thread sends any
   number of messages, in order. `send` returns `false` once the application
   has ended. `Command::task` and `Command::stream` build them without

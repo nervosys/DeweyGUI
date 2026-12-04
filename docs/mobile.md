@@ -95,9 +95,13 @@ fn handle_mobile(&self, event: MobileEvent) -> Option<Msg> {
 
 ## Building
 
-`scripts/mobile.py` builds, signs and installs without Gradle, Android Studio
-or a line of Java. It needs the Android SDK (build-tools and a platform), the
-NDK, `cargo-ndk`, and a JDK for `apksigner`.
+`scripts/mobile.py` builds, signs and installs without Gradle or Android
+Studio. It needs the Android SDK (build-tools and a platform), the NDK,
+`cargo-ndk`, and a JDK for `apksigner`. With the JDK's `javac` it also
+compiles the one Java class a Dewey application has,
+`scripts/android/DeweyActivity.java` (below); without it the activity is the
+platform's `NativeActivity`, and only notification taps on a running
+application are lost.
 
 ```sh
 python scripts/mobile.py doctor                  # what is missing, and how to fix it
@@ -226,7 +230,7 @@ feature by feature:
 | Multiple windows | **No** (`WindowManager` keeps records, opens nothing) | Yes |
 | File and message dialogs | Desktop only (`dialogs` feature); **none on phones** — the Android picker answers through an activity result a native activity cannot receive yet | Plugin |
 | Clipboard | Desktop and Android (text; Android exercised on the emulator); **none on iOS** | Plugin |
-| Notifications | Desktop (`notifications` feature) and Android, which asks for `POST_NOTIFICATIONS` on first use; a tap opens the application; **none on iOS**, and a tap does not reach `update` | Plugin |
+| Notifications | Desktop (`notifications` feature) and Android, which asks for `POST_NOTIFICATIONS` on first use. Tags replace, cancel and report taps to `update` on Android and Linux, not on Windows or macOS; lock-screen privacy on Android. **None on iOS**; no action buttons | Plugin |
 | Deep links / URL schemes | **No** | Plugin |
 | Biometric prompt (Android `BiometricPrompt`) | **No** | Plugin |
 | JNI access for other crates | `ndk_context` is initialised (JavaVM, Application); `MobileOptions::android_app` is public | Plugin API |
@@ -261,3 +265,37 @@ the home screen returning to the same process with the same note open. The
 first version of that tap started a second activity, which android-activity
 cannot host, and the application restarted and lost its screen; the intent
 now brings the existing task forward.
+
+A notification with a [tag](../src/notification.rs) is posted under it, so
+a second with the same tag replaces the first and
+`Command::cancel_notification(tag)` removes it. A tap opens the application
+with the tag in the intent's data (`dewey-notification:<tag>`), and the
+library hands it to `Program::on_notification_tap`:
+
+- **The tap starts the application.** The tag is in the intent the activity
+  started with, and is read once at startup.
+- **The application is running.** Android passes the intent to
+  `Activity.onNewIntent`, which `NativeActivity` ignores and android-activity
+  never hears of — nor does winit, which also drops `onResume`. So the
+  activity `scripts/mobile.py` builds is `DeweyActivity`, `NativeActivity` with
+  an `onNewIntent` that calls a native method the library registers at
+  startup. It is the only Java in a Dewey application, and `mobile.py`
+  compiles it with `javac` and `d8` from the SDK — no Gradle.
+
+`LockScreen::Redacted(text)` makes a notification `VISIBILITY_PRIVATE` with a
+public version showing only `text`; `LockScreen::Hidden` is
+`VISIBILITY_SECRET`.
+
+Exercised on the emulator (API 36), driven over the agent protocol:
+
+- **Replace.** Remind twice on one note left one notification, tagged
+  `note-3`, `vis=PRIVATE`, with a public version.
+- **Cancel.** Delete on the note removed its notification.
+- **Tap while running.** From the list, a tap on the notification opened
+  that note in the same process, and the notification cleared.
+- **Tap that starts the application.** With the process killed and the
+  notification still showing, a tap started a new process on that note.
+
+Android logs a tap's intent as `dat=dewey-notification:`, without the tag,
+but keeps the tag in its notification records (`dumpsys notification`) for
+as long as the notification shows.

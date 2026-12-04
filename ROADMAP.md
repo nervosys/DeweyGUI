@@ -319,7 +319,9 @@ duration breaks every `match` on `Event`, so it waits for a major version.
 - [x] Clipboard (desktop and Android) and dialogs (desktop)
 - [x] Notifications: `Command::notify`, desktop behind `notifications`,
       Android over JNI. Verified on the emulator; the desktop not yet by hand
-- [ ] Notification taps reaching `update`, and actions on a notification
+- [x] Notification tags: replace, cancel, and taps reaching `update`
+      (Android, Linux, the headless driver); lock-screen privacy (Android)
+- [ ] Notification tags and taps on Windows and macOS, and action buttons
 - [ ] Desktop installers, an updater, deep links, dialogs on phones, the iOS
       clipboard and notifications — the rest of what Tauri 2 ships as plugins
       (docs/mobile.md compares)

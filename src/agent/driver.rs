@@ -149,6 +149,34 @@ impl<M: Model + 'static> HeadlessDriver<M> {
         self
     }
 
+    /// The same as [`Program::on_notification_tap`](crate::runtime::Program::on_notification_tap).
+    pub fn on_notification_tap(
+        self,
+        handler: impl Fn(String) -> M::Msg + Send + Sync + 'static,
+    ) -> Self {
+        self.inbox.set_tap_handler(std::sync::Arc::new(handler));
+        self
+    }
+
+    /// Tap the notification tagged `tag`, as a user would: the message
+    /// [`on_notification_tap`](Self::on_notification_tap) makes of it reaches
+    /// `update` now. Returns whether there was a handler to make one.
+    ///
+    /// It does not check that such a notification was sent;
+    /// [`NotificationLog::showing`](crate::notification::NotificationLog::showing)
+    /// says what a user could have tapped.
+    pub fn tap_notification(&mut self, tag: impl Into<String>) -> bool {
+        match self.inbox.tap_message(tag.into()) {
+            Some(msg) => {
+                self.version = self.version.wrapping_add(1);
+                let cmd = self.update_model(msg);
+                self.process_command(cmd);
+                true
+            }
+            None => false,
+        }
+    }
+
     /// Answer open, save and message dialogs with `dialogs`. The driver
     /// starts with [`NullDialogBackend`](crate::dialog::NullDialogBackend),
     /// which answers as if the user cancelled.
@@ -1233,7 +1261,8 @@ impl<M: Model + 'static> HeadlessDriver<M> {
             | Command::OpenFile { .. }
             | Command::SaveFile { .. }
             | Command::ShowMessage { .. }
-            | Command::Notify(_) => unreachable!("carried out by the inbox above"),
+            | Command::Notify(_)
+            | Command::CancelNotification(_) => unreachable!("carried out by the inbox above"),
         }
     }
 }

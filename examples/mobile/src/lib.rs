@@ -13,15 +13,19 @@
 //!   header says how large they are.
 //! - **The clipboard.** Copy on an open note puts it on the system clipboard;
 //!   Paste on the list appends the clipboard's text to the draft.
-//! - **Notifications.** Remind on an open note posts it as a notification.
-//!   Android 13 and later ask for permission the first time, and drop that
-//!   one; Remind again once it is allowed.
+//! - **Notifications.** Remind on an open note posts it as a notification,
+//!   tagged with the note's id: Remind again replaces it rather than adding a
+//!   second, deleting the note removes it, and tapping it opens the note. A
+//!   locked screen shows only "Reminder". Android 13 and later ask for
+//!   permission the first time, and drop that one; Remind again once it is
+//!   allowed.
 //!
 //! And an agent can drive all of it: build with `--features agent` and
 //! `adb forward tcp:7878 tcp:7878`, then speak the protocol to port 7878.
 
 use dewey::backend::mobile_host::MobileOptions;
 use dewey::mobile::{Insets, MobileEvent};
+use dewey::notification::{LockScreen, Notification};
 use dewey::prelude::*;
 use dewey::widget::input::TextInputState;
 use dewey::widget::scroll::ScrollState;
@@ -31,6 +35,10 @@ const ROW: f32 = 56.0;
 
 pub struct Notes {
     notes: Vec<String>,
+    /// Each note's id, which stays its own as notes are added and deleted
+    /// around it: what a notification is tagged with.
+    ids: Vec<u32>,
+    next_id: u32,
     draft: String,
     open: Option<usize>,
     scroll: RefCell<ScrollState>,
@@ -43,6 +51,8 @@ impl Default for Notes {
     fn default() -> Self {
         Self {
             notes: (1..=30).map(|i| format!("Note {i}")).collect(),
+            ids: (1..=30).collect(),
+            next_id: 31,
             draft: String::new(),
             open: None,
             scroll: RefCell::new(ScrollState::new()),
@@ -65,6 +75,8 @@ pub enum Msg {
     Paste,
     Pasted(Option<String>),
     Remind,
+    /// The notification with this tag was tapped.
+    Reminded(String),
     Mobile(MobileEvent),
 }
 
@@ -89,6 +101,8 @@ impl Model for Notes {
                 let text = self.draft.trim();
                 if !text.is_empty() {
                     self.notes.insert(0, text.to_string());
+                    self.ids.insert(0, self.next_id);
+                    self.next_id += 1;
                     self.draft.clear();
                     self.scroll.borrow_mut().offset_y = 0.0;
                 }
@@ -98,6 +112,9 @@ impl Model for Notes {
             Msg::Delete => {
                 if let Some(i) = self.open.take().filter(|&i| i < self.notes.len()) {
                     self.notes.remove(i);
+                    let id = self.ids.remove(i);
+                    // A reminder of a note that is gone would open nothing.
+                    return Command::cancel_notification(tag(id));
                 }
             }
             Msg::Copy => {
@@ -112,10 +129,19 @@ impl Model for Notes {
                 }
             }
             Msg::Remind => {
-                if let Some(note) = self.open.and_then(|i| self.notes.get(i)) {
+                if let Some(i) = self.open.filter(|&i| i < self.notes.len()) {
                     return Command::notify(
-                        dewey::notification::Notification::new("Reminder").body(note.clone()),
+                        Notification::new("Reminder")
+                            .body(self.notes[i].clone())
+                            .tag(tag(self.ids[i]))
+                            .lock_screen(LockScreen::Redacted("Reminder".into())),
                     );
+                }
+            }
+            Msg::Reminded(tag) => {
+                let id = tag.strip_prefix("note-").and_then(|id| id.parse().ok());
+                if let Some(i) = id.and_then(|id: u32| self.ids.iter().position(|&n| n == id)) {
+                    self.open = Some(i);
                 }
             }
             Msg::Mobile(MobileEvent::Suspended) => self.suspended += 1,
@@ -259,6 +285,11 @@ impl Notes {
     }
 }
 
+/// The tag of the note with this id's notification.
+fn tag(id: u32) -> String {
+    format!("note-{id}")
+}
+
 /// Run the application. The desktop and iOS call this from `main`; Android
 /// from the `android_main` below.
 pub fn run(options: MobileOptions) {
@@ -269,12 +300,14 @@ pub fn run(options: MobileOptions) {
     // No tick: nothing here animates, and on a phone a frame drawn sixty
     // times a second while nothing changes is battery spent on nothing. The
     // host still draws on every touch, every agent request and every change.
-    let program = Program::new(Notes::default()).with_options(ProgramOptions {
-        tick_rate: None,
-        width: 390.0,
-        height: 780.0,
-        ..ProgramOptions::default()
-    });
+    let program = Program::new(Notes::default())
+        .with_options(ProgramOptions {
+            tick_rate: None,
+            width: 390.0,
+            height: 780.0,
+            ..ProgramOptions::default()
+        })
+        .on_notification_tap(Msg::Reminded);
     // An agent on the development machine reaches a device through
     // `adb forward tcp:7878 tcp:7878`. Off unless asked for: anything that
     // can reach the port can operate the application.

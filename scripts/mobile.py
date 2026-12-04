@@ -26,6 +26,12 @@ Android needs the SDK (platform-tools, build-tools, a platform) and the NDK,
 found from ANDROID_HOME / ANDROID_NDK_HOME or the usual install locations, and
 `cargo install cargo-ndk`. `doctor` says what is missing.
 
+With a JDK (javac on PATH or under JAVA_HOME), the activity is
+`scripts/android/DeweyActivity.java`: NativeActivity plus the one callback it
+drops, so a tap on a notification reaches an application that is already
+running. Without one it is the platform's NativeActivity, and such a tap only
+brings the application forward. Nothing else differs.
+
 `--agent` builds with the application's `agent` feature, grants INTERNET (no
 socket opens on Android without it) and forwards port 7878 from this machine to
 the device, so an agent here drives the application there.
@@ -51,6 +57,9 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+ACTIVITY_SOURCE = ROOT / "scripts" / "android" / "DeweyActivity.java"
+DEWEY_ACTIVITY = "ai.nervosys.dewey.DeweyActivity"
+NATIVE_ACTIVITY = "android.app.NativeActivity"
 DEFAULT_CRATE = ROOT / "examples" / "mobile" / "Cargo.toml"
 ABIS = {
     "arm64-v8a": "aarch64-linux-android",
@@ -252,15 +261,16 @@ MANIFEST = """<?xml version="1.0" encoding="utf-8"?>
          application. Android 16 honours the opt-out and calls it temporary. -->
     <application
         android:label="{label}"
-        android:hasCode="false"
+        android:hasCode="{has_code}"
         android:enableOnBackInvokedCallback="false"
         android:extractNativeLibs="true">
-        <!-- NativeActivity: the platform's own activity that loads a native
-             library and calls its android_main. No Java, no Gradle.
+        <!-- NativeActivity, the platform's own activity that loads a native
+             library and calls its android_main, or DeweyActivity, which is
+             NativeActivity plus onNewIntent. No Gradle.
              configChanges keeps rotation and a keyboard appearing from
              destroying the activity, which would restart the application. -->
         <activity
-            android:name="android.app.NativeActivity"
+            android:name="{activity}"
             android:exported="true"
             android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
             android:windowSoftInputMode="adjustResize"
@@ -274,6 +284,36 @@ MANIFEST = """<?xml version="1.0" encoding="utf-8"?>
     </application>
 </manifest>
 """
+
+
+def javac() -> Path | None:
+    home = os.environ.get("JAVA_HOME")
+    if home and exe(Path(home) / "bin" / "javac").exists():
+        return exe(Path(home) / "bin" / "javac")
+    found = shutil.which("javac")
+    return Path(found) if found else None
+
+
+def build_activity(sdk: "Sdk", out: Path, min_sdk: int) -> Path | None:
+    """Compile DeweyActivity to a classes.dex, or None without a JDK."""
+    compiler = javac()
+    if not compiler:
+        print("note: no JDK (javac), so the activity is NativeActivity: a tap on a "
+              "notification will bring a running application forward without telling it which")
+        return None
+    classes = out / "classes"
+    classes.mkdir()
+    android_jar = sdk.platform / "android.jar"
+    # Java 8 bytecode: what every d8 reads. -Xlint:-options quiets newer JDKs'
+    # note that 8 is old.
+    run([compiler, "--release", "8", "-Xlint:-options", "-classpath", android_jar,
+         "-d", classes, ACTIVITY_SOURCE])
+    run([sdk.tool("d8"), "--release", "--min-api", str(min_sdk), "--lib", android_jar,
+         "--output", out, *sorted(classes.rglob("*.class"))])
+    dex = out / "classes.dex"
+    if not dex.exists():
+        fail(f"d8 did not produce {dex}")
+    return dex
 
 
 def debug_keystore() -> Path:
@@ -329,8 +369,11 @@ def android_build(args) -> tuple[Path, dict, Sdk]:
     permissions = "".join(
         f'    <uses-permission android:name="{p}" />\n' for p in wanted
     )
+    dex = build_activity(sdk, out, info["min_sdk"])
+    info["activity"] = DEWEY_ACTIVITY if dex else NATIVE_ACTIVITY
     (out / "AndroidManifest.xml").write_text(
-        MANIFEST.format(permissions=permissions, **info), encoding="utf-8"
+        MANIFEST.format(permissions=permissions, has_code="true" if dex else "false", **info),
+        encoding="utf-8",
     )
 
     unaligned = out / "unaligned.apk"
@@ -348,6 +391,8 @@ def android_build(args) -> tuple[Path, dict, Sdk]:
     # The libraries go in uncompressed, so zipalign can page-align them and the
     # loader can map them straight out of the APK.
     with zipfile.ZipFile(unaligned, "a") as apk:
+        if dex:
+            apk.write(dex, "classes.dex", compress_type=zipfile.ZIP_DEFLATED)
         for so in sorted((out / "lib").rglob("*.so")):
             apk.write(so, so.relative_to(out).as_posix(), compress_type=zipfile.ZIP_STORED)
 
@@ -375,7 +420,7 @@ def android_run(args) -> None:
     run(adb + ["shell", "am", "force-stop", info["app_id"]])
     if args.agent:
         run(adb + ["forward", f"tcp:{AGENT_PORT}", f"tcp:{AGENT_PORT}"])
-    run(adb + ["shell", "am", "start", "-n", f"{info['app_id']}/android.app.NativeActivity"])
+    run(adb + ["shell", "am", "start", "-n", f"{info['app_id']}/{info['activity']}"])
     if args.agent:
         print(f"agent protocol: 127.0.0.1:{AGENT_PORT} on this machine reaches the application")
     if args.logcat:
@@ -452,6 +497,7 @@ def doctor(_args) -> None:
     print(f"build-tools      {sdk.build_tools.name if sdk.build_tools else 'missing'}")
     print(f"platform         {sdk.platform.name if sdk.platform else 'missing'}")
     print(f"cargo-ndk        {shutil.which('cargo-ndk') or 'missing'}")
+    print(f"javac (optional) {javac() or 'missing: notification taps reach only a starting application'}")
     installed = subprocess.run(["rustup", "target", "list", "--installed"], capture_output=True, text=True).stdout.split()
     for abi, triple in ABIS.items():
         print(f"{abi:<16} {'ok' if triple in installed else 'rustup target add ' + triple}")

@@ -170,6 +170,10 @@ impl<M: Model + 'static> Program<M> {
                 next_id: std::sync::atomic::AtomicI32::new(1),
             }),
         });
+        // Taps on notifications: the one that started this process, and
+        // later ones while it runs.
+        #[cfg(target_os = "android")]
+        android_taps::install(&android_app, self.inbox.taps());
 
         let title = self.model.title().to_string();
         let size = (self.options.width, self.options.height);
@@ -590,11 +594,46 @@ impl AndroidNotifications {
     /// android-activity cannot run two in one process: the application
     /// restarted and lost what was on screen.
     const BRING_BACK: i32 = 0x1000_0000 | 0x2000_0000;
+    /// `PendingIntent.FLAG_UPDATE_CURRENT`. A tagged notification's intent
+    /// is the same for every notification with that tag, so updating it
+    /// changes nothing; an untagged one's is never replaced.
+    const FLAG_UPDATE_CURRENT: i32 = 0x0800_0000;
+    /// The id every tagged notification is posted under: Android tells
+    /// notifications apart by tag and id together, and Dewey's are told apart
+    /// by tag. Untagged ones count up from 1 under no tag.
+    const TAGGED_ID: i32 = 0;
+    /// `Notification.VISIBILITY_*`.
+    const VISIBILITY_PUBLIC: i32 = 1;
+    const VISIBILITY_PRIVATE: i32 = 0;
+    const VISIBILITY_SECRET: i32 = -1;
+
+    /// The `NotificationManager`.
+    fn manager<'local>(
+        env: &mut jni::Env<'local>,
+        activity: &jni::objects::JObject<'_>,
+    ) -> jni::errors::Result<jni::objects::JObject<'local>> {
+        use jni::objects::JValue;
+        use jni::{jni_sig, jni_str};
+        let service = env.new_string("notification")?;
+        env.call_method(
+            activity,
+            jni_str!("getSystemService"),
+            jni_sig!("(Ljava/lang/String;)Ljava/lang/Object;"),
+            &[JValue::Object(&service)],
+        )?
+        .l()
+    }
 }
 
 #[cfg(target_os = "android")]
 impl crate::notification::NotificationBackend for AndroidNotifications {
-    fn notify(&self, notification: &crate::notification::Notification) -> bool {
+    // Taps come through `android_taps`, which hears of them whether or not
+    // this process posted the notification.
+    fn notify(
+        &self,
+        notification: &crate::notification::Notification,
+        _taps: &crate::notification::NotificationTaps,
+    ) -> bool {
         use jni::objects::{JObject, JValue};
         use jni::{jni_sig, jni_str};
         use std::sync::atomic::Ordering;
@@ -648,15 +687,7 @@ impl crate::notification::NotificationBackend for AndroidNotifications {
                 }
             }
 
-            let service = env.new_string("notification")?;
-            let manager = env
-                .call_method(
-                    &activity,
-                    jni_str!("getSystemService"),
-                    jni_sig!("(Ljava/lang/String;)Ljava/lang/Object;"),
-                    &[JValue::Object(&service)],
-                )?
-                .l()?;
+            let manager = Self::manager(env, &activity)?;
             let channel_id = env.new_string("dewey")?;
             let channel_name = env.new_string("Notifications")?;
             let channel = env.new_object(
@@ -755,6 +786,64 @@ impl crate::notification::NotificationBackend for AndroidNotifications {
                 jni_sig!("(Z)Landroid/app/Notification$Builder;"),
                 &[JValue::Bool(true)],
             )?;
+
+            use crate::notification::LockScreen;
+            let visibility = match &notification.lock_screen {
+                LockScreen::Show => Some(Self::VISIBILITY_PUBLIC),
+                LockScreen::Redacted(_) => Some(Self::VISIBILITY_PRIVATE),
+                LockScreen::Hidden => Some(Self::VISIBILITY_SECRET),
+                _ => None,
+            };
+            if let Some(visibility) = visibility {
+                env.call_method(
+                    &builder,
+                    jni_str!("setVisibility"),
+                    jni_sig!("(I)Landroid/app/Notification$Builder;"),
+                    &[JValue::Int(visibility)],
+                )?;
+            }
+            if let LockScreen::Redacted(text) = &notification.lock_screen
+                && !text.is_empty()
+            {
+                // What the locked screen shows instead: the text alone.
+                let public = env.new_object(
+                    jni_str!("android/app/Notification$Builder"),
+                    jni_sig!("(Landroid/content/Context;Ljava/lang/String;)V"),
+                    &[JValue::Object(&activity), JValue::Object(&channel_id)],
+                )?;
+                env.call_method(
+                    &public,
+                    jni_str!("setSmallIcon"),
+                    jni_sig!("(I)Landroid/app/Notification$Builder;"),
+                    &[JValue::Int(icon)],
+                )?;
+                let text = env.new_string(text)?;
+                env.call_method(
+                    &public,
+                    jni_str!("setContentTitle"),
+                    jni_sig!("(Ljava/lang/CharSequence;)Landroid/app/Notification$Builder;"),
+                    &[JValue::Object(&text)],
+                )?;
+                let public = env
+                    .call_method(
+                        &public,
+                        jni_str!("build"),
+                        jni_sig!("()Landroid/app/Notification;"),
+                        &[],
+                    )?
+                    .l()?;
+                env.call_method(
+                    &builder,
+                    jni_str!("setPublicVersion"),
+                    jni_sig!("(Landroid/app/Notification;)Landroid/app/Notification$Builder;"),
+                    &[JValue::Object(&public)],
+                )?;
+            }
+
+            let id = match notification.tag {
+                Some(_) => Self::TAGGED_ID,
+                None => self.next_id.fetch_add(1, Ordering::SeqCst),
+            };
             if !launch.is_null() {
                 env.call_method(
                     &launch,
@@ -762,6 +851,19 @@ impl crate::notification::NotificationBackend for AndroidNotifications {
                     jni_sig!("(I)Landroid/content/Intent;"),
                     &[JValue::Int(Self::BRING_BACK)],
                 )?;
+                // The tag rides in the intent's data, which makes each tag's
+                // intent distinct (extras do not count when Android decides
+                // whether two pending intents are the same one, so a tag in
+                // an extra could come back as an older notification's).
+                if let Some(tag) = &notification.tag {
+                    let uri = android_taps::tag_uri(env, tag)?;
+                    env.call_method(
+                        &launch,
+                        jni_str!("setData"),
+                        jni_sig!("(Landroid/net/Uri;)Landroid/content/Intent;"),
+                        &[JValue::Object(&uri)],
+                    )?;
+                }
                 let pending = env
                     .call_static_method(
                         jni_str!("android/app/PendingIntent"),
@@ -771,9 +873,9 @@ impl crate::notification::NotificationBackend for AndroidNotifications {
                         ),
                         &[
                             JValue::Object(&activity),
-                            JValue::Int(0),
+                            JValue::Int(id),
                             JValue::Object(&launch),
-                            JValue::Int(Self::FLAG_IMMUTABLE),
+                            JValue::Int(Self::FLAG_IMMUTABLE | Self::FLAG_UPDATE_CURRENT),
                         ],
                     )?
                     .l()?;
@@ -792,12 +894,16 @@ impl crate::notification::NotificationBackend for AndroidNotifications {
                     &[],
                 )?
                 .l()?;
-            let id = self.next_id.fetch_add(1, Ordering::SeqCst);
+            // Under a tag, a notification replaces the one showing with it.
+            let tag = match &notification.tag {
+                Some(tag) => env.new_string(tag)?,
+                None => jni::objects::JString::null(),
+            };
             env.call_method(
                 &manager,
                 jni_str!("notify"),
-                jni_sig!("(ILandroid/app/Notification;)V"),
-                &[JValue::Int(id), JValue::Object(&built)],
+                jni_sig!("(Ljava/lang/String;ILandroid/app/Notification;)V"),
+                &[JValue::Object(&tag), JValue::Int(id), JValue::Object(&built)],
             )?;
             Ok(true)
         });
@@ -805,6 +911,206 @@ impl crate::notification::NotificationBackend for AndroidNotifications {
             log::warn!("could not post a notification: {e}");
             false
         })
+    }
+
+    fn cancel(&self, tag: &str) -> bool {
+        use jni::objects::{JObject, JValue};
+        use jni::{jni_sig, jni_str};
+
+        // SAFETY: as in `android_window_insets`.
+        let vm = unsafe { jni::JavaVM::from_raw(self.app.vm_as_ptr().cast()) };
+        let result = vm.attach_current_thread(|env| -> jni::errors::Result<()> {
+            let activity = unsafe { JObject::from_raw(env, self.app.activity_as_ptr().cast()) };
+            let manager = Self::manager(env, &activity)?;
+            let tag = env.new_string(tag)?;
+            env.call_method(
+                &manager,
+                jni_str!("cancel"),
+                jni_sig!("(Ljava/lang/String;I)V"),
+                &[JValue::Object(&tag), JValue::Int(Self::TAGGED_ID)],
+            )?;
+            Ok(())
+        });
+        result
+            .map_err(|e| log::warn!("could not cancel a notification: {e}"))
+            .is_ok()
+    }
+}
+
+/// Taps on notifications, from Android to the application's
+/// `on_notification_tap`.
+///
+/// A tagged notification opens the application with an intent whose data is
+/// `dewey-notification:<tag>`. If the tap started the process, that intent is
+/// the activity's own, read once at startup. If the application was already
+/// running, Android hands the intent to `Activity.onNewIntent` — a callback
+/// `NativeActivity` drops, and android-activity never sees. So
+/// `scripts/mobile.py` builds the application's activity from
+/// `scripts/android/DeweyActivity.java`: `NativeActivity` plus an
+/// `onNewIntent` that passes the intent to a native method, registered here.
+/// With the plain `NativeActivity` (no JDK when the APK was built), a tap
+/// that starts the application still arrives; one on a running application
+/// only brings it forward.
+#[cfg(target_os = "android")]
+mod android_taps {
+    use super::AndroidApp;
+    use crate::notification::NotificationTaps;
+    use jni::objects::{JObject, JString, JValue};
+    use jni::{jni_sig, jni_str};
+    use std::sync::Mutex;
+
+    /// The scheme of the data a tagged notification's intent carries.
+    const SCHEME: &str = "dewey-notification";
+
+    /// Where `deweyIntent` reports, set once the application starts.
+    static TAPS: Mutex<Option<NotificationTaps>> = Mutex::new(None);
+
+    /// `dewey-notification:<tag>`, the tag escaped.
+    pub(super) fn tag_uri<'local>(
+        env: &mut jni::Env<'local>,
+        tag: &str,
+    ) -> jni::errors::Result<JObject<'local>> {
+        let tag = env.new_string(tag)?;
+        let encoded = env
+            .call_static_method(
+                jni_str!("android/net/Uri"),
+                jni_str!("encode"),
+                jni_sig!("(Ljava/lang/String;)Ljava/lang/String;"),
+                &[JValue::Object(&tag)],
+            )?
+            .l()?;
+        let encoded = env.cast_local::<JString>(encoded)?.try_to_string(env)?;
+        let uri = env.new_string(format!("{SCHEME}:{encoded}"))?;
+        env.call_static_method(
+            jni_str!("android/net/Uri"),
+            jni_str!("parse"),
+            jni_sig!("(Ljava/lang/String;)Landroid/net/Uri;"),
+            &[JValue::Object(&uri)],
+        )?
+        .l()
+    }
+
+    /// The tag `intent` carries, if a notification's tap sent it — taken out
+    /// of the intent, so the activity's intent is not read as a second tap.
+    fn take_tag(
+        env: &mut jni::Env<'_>,
+        intent: &JObject<'_>,
+    ) -> jni::errors::Result<Option<String>> {
+        if intent.is_null() {
+            return Ok(None);
+        }
+        let data = env
+            .call_method(
+                intent,
+                jni_str!("getData"),
+                jni_sig!("()Landroid/net/Uri;"),
+                &[],
+            )?
+            .l()?;
+        if data.is_null() {
+            return Ok(None);
+        }
+        let scheme = env
+            .call_method(
+                &data,
+                jni_str!("getScheme"),
+                jni_sig!("()Ljava/lang/String;"),
+                &[],
+            )?
+            .l()?;
+        if scheme.is_null() || env.cast_local::<JString>(scheme)?.try_to_string(env)? != SCHEME {
+            return Ok(None);
+        }
+        // Decoded, as the tag was before `tag_uri` escaped it.
+        let tag = env
+            .call_method(
+                &data,
+                jni_str!("getSchemeSpecificPart"),
+                jni_sig!("()Ljava/lang/String;"),
+                &[],
+            )?
+            .l()?;
+        if tag.is_null() {
+            return Ok(None);
+        }
+        let tag = env.cast_local::<JString>(tag)?.try_to_string(env)?;
+        env.call_method(
+            intent,
+            jni_str!("setData"),
+            jni_sig!("(Landroid/net/Uri;)Landroid/content/Intent;"),
+            &[JValue::Object(&JObject::null())],
+        )?;
+        Ok(Some(tag))
+    }
+
+    fn report(tag: String) {
+        let taps = TAPS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        match taps {
+            Some(taps) => taps.tapped(tag),
+            None => log::warn!("a notification was tapped before the application started"),
+        }
+    }
+
+    /// `DeweyActivity.deweyIntent(Intent)`: the activity was handed a new
+    /// intent while running. On the activity's (Java) main thread.
+    extern "system" fn dewey_intent<'local>(
+        mut env: jni::EnvUnowned<'local>,
+        _this: JObject<'local>,
+        intent: JObject<'local>,
+    ) {
+        env.with_env(|env| -> jni::errors::Result<()> {
+            if let Some(tag) = take_tag(env, &intent)? {
+                report(tag);
+            }
+            Ok(())
+        })
+        .resolve::<jni::errors::LogErrorAndDefault>()
+    }
+
+    /// Report taps to `taps`: the one in the intent that started the
+    /// activity, now, and later ones as they come, if the activity is
+    /// `DeweyActivity`.
+    pub(super) fn install(app: &AndroidApp, taps: NotificationTaps) {
+        *TAPS.lock().unwrap_or_else(|e| e.into_inner()) = Some(taps);
+
+        // SAFETY: as in `android_window_insets`.
+        let vm = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast()) };
+        let result = vm.attach_current_thread(|env| -> jni::errors::Result<Option<String>> {
+            let activity = unsafe { JObject::from_raw(env, app.activity_as_ptr().cast()) };
+            let class = env.get_object_class(&activity)?;
+            // SAFETY: `dewey_intent` takes (env, this, Intent) and returns
+            // nothing, as `(Landroid/content/Intent;)V` says.
+            let methods = [unsafe {
+                jni::NativeMethod::from_raw_parts(
+                    jni_str!("deweyIntent"),
+                    jni_str!("(Landroid/content/Intent;)V"),
+                    dewey_intent as *mut std::ffi::c_void,
+                )
+            }];
+            // SAFETY: the method table above is valid for the call.
+            match unsafe { env.register_native_methods(&class, &methods) } {
+                Ok(()) => log::debug!("notification taps: DeweyActivity"),
+                Err(e) => log::info!(
+                    "the activity is not DeweyActivity ({e}): a tap on a notification while \
+                     the application runs only brings it forward. scripts/mobile.py builds \
+                     DeweyActivity when it finds a JDK."
+                ),
+            }
+            let intent = env
+                .call_method(
+                    &activity,
+                    jni_str!("getIntent"),
+                    jni_sig!("()Landroid/content/Intent;"),
+                    &[],
+                )?
+                .l()?;
+            take_tag(env, &intent)
+        });
+        match result {
+            Ok(Some(tag)) => report(tag),
+            Ok(None) => {}
+            Err(e) => log::warn!("could not read the intent that started the activity: {e}"),
+        }
     }
 }
 

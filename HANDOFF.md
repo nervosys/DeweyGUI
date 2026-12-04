@@ -39,6 +39,15 @@ over TCP, and `scripts/mobile.py` to build an APK without Gradle.
   seen by hand, for the same sandbox reason), Android over JNI, verified on
   the emulator end to end — see docs/mobile.md. The mobile example has Copy,
   Paste and Remind buttons that exercise both.
+- **Notification tags** (branch `notification-tags`, on top of
+  `notifications`), asked for by IronChat: replace and cancel by tag, taps to
+  `Program::on_notification_tap`, `LockScreen`. Android needed the first
+  Java in the project, `scripts/android/DeweyActivity.java`, because a
+  native activity never hears `onNewIntent`; `mobile.py` compiles it when a
+  JDK is present. All four Android paths verified on the emulator. Linux
+  compiles (`cargo clippy --target x86_64-unknown-linux-gnu`) but has not
+  run; Windows and macOS ignore tags, since `notify-rust` 4.15 offers no
+  way to replace, close or hear a click there.
 - **Tasks run off the UI thread now** (branch `background-tasks`, on top of
   `mobile-backend`). They never did, on any host, whatever the docs said.
   `Command::Stream` and `Program::sender` are new; `HeadlessDriver` delivers
