@@ -1687,7 +1687,8 @@ impl<M: Model + 'static> DeweyApp<M> {
                         log::info!("agent protocol listening on {bound}, token required");
                     }
                     Ok(bound) => log::warn!(
-                        "agent protocol listening on {bound} with no token: anything that                          can reach it can operate this window (see Program::with_agent_auth)"
+                        "agent protocol listening on {bound} with no token: anything that \
+                         can reach it can operate this window (see Program::with_agent_auth)"
                     ),
                     Err(e) => log::warn!("agent transport could not listen on {addr}: {e}"),
                 }
