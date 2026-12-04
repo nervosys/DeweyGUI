@@ -28,11 +28,12 @@ found from ANDROID_HOME / ANDROID_NDK_HOME or the usual install locations, and
 `cargo install cargo-ndk`. `doctor` says what is missing.
 
 With a JDK (javac on PATH or under JAVA_HOME), the activity is
-`scripts/android/DeweyActivity.java`: NativeActivity plus the one callback it
-drops, so a tap on a notification reaches an application that is already
-running, and so does a deep link. Without one it is the platform's
-NativeActivity: such a tap only brings the application forward, and a deep
-link reaches it only if it starts the application. Nothing else differs.
+`scripts/android/DeweyActivity.java`: NativeActivity plus the callbacks it
+drops, so a tap on a notification or a deep link reaches an application that
+is already running, and dialogs work (the document picker answers in
+onActivityResult). Without one it is the platform's NativeActivity: such a tap
+only brings the application forward, a deep link reaches it only if it starts
+the application, and every dialog answers as if cancelled.
 
 `--agent` builds with the application's `agent` feature, grants INTERNET (no
 socket opens on Android without it) and forwards port 7878 from this machine to
@@ -327,7 +328,8 @@ def build_activity(sdk: "Sdk", out: Path, min_sdk: int) -> Path | None:
     compiler = javac()
     if not compiler:
         print("note: no JDK (javac), so the activity is NativeActivity: a tap on a "
-              "notification will bring a running application forward without telling it which")
+              "notification or a deep link will not reach a running application, and "
+              "dialogs will answer as if cancelled")
         return None
     classes = out / "classes"
     classes.mkdir()

@@ -7,10 +7,14 @@
 //!
 //! Which [`DialogBackend`] answers is the host's choice. With the `dialogs`
 //! feature, a desktop window uses `NativeDialogBackend`: the system's own
-//! dialogs on Windows and macOS, and the XDG desktop portal on Linux.
-//! Everything else — the headless driver, a phone, a build without the
-//! feature — uses [`NullDialogBackend`], which answers as if the user had
-//! cancelled. [`Program::with_dialogs`] replaces the host's choice, which is
+//! dialogs on Windows and macOS, and the XDG desktop portal on Linux. On
+//! Android the mobile host uses the system's document picker and an
+//! `AlertDialog`; a picked document has no path there, so Open answers with
+//! copies and Save with a file that is copied into the document whenever a
+//! write to it is closed (docs/mobile.md). Everything else — the headless
+//! driver, iOS, an Android build without `DeweyActivity`, a desktop build
+//! without the feature — uses [`NullDialogBackend`], which answers as if the
+//! user had cancelled. [`Program::with_dialogs`] replaces the host's choice, which is
 //! how a test answers a dialog.
 //!
 //! Until the unreleased version this module was types only, and the runtime

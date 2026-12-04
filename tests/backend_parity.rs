@@ -926,6 +926,30 @@ fn deweyactivity_and_the_library_agree_on_the_native_method() {
     assert!(host.contains(
         "android_intents::install(&android_app, self.inbox.taps(), self.inbox.links());"
     ));
+    // And the two a dialog answers through, named in the Java and
+    // registered here alongside it.
+    let dialogs = source("src/backend/mobile_host/android_dialogs.rs");
+    assert!(java.contains(
+        "private native void deweyActivityResult(int requestCode, int resultCode, Intent data);"
+    ));
+    assert!(
+        java.contains("private native void deweyMessageAnswered(int requestCode, boolean ok);")
+    );
+    assert!(host.contains(r#"jni_str!("deweyActivityResult")"#));
+    assert!(host.contains(r#"jni_str!("(IILandroid/content/Intent;)V")"#));
+    assert!(host.contains(r#"jni_str!("deweyMessageAnswered")"#));
+    assert!(host.contains(r#"jni_str!("(IZ)V")"#));
+    // And the two Java methods the library calls.
+    assert!(
+        java.contains(
+            "public void deweyStartForResult(final Intent intent, final int requestCode)"
+        )
+    );
+    assert!(dialogs.contains(r#"jni_sig!("(Landroid/content/Intent;I)V")"#));
+    assert!(
+        java.contains("public void deweyShowMessage(final String title, final String message,")
+    );
+    assert!(dialogs.contains(r#"jni_sig!("(Ljava/lang/String;Ljava/lang/String;ZI)V")"#));
     // The class mobile.py names in the manifest is the one the source declares.
     assert!(java.contains("package ai.nervosys.dewey;"));
     assert!(java.contains("public class DeweyActivity extends NativeActivity"));

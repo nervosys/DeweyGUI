@@ -317,6 +317,9 @@ duration breaks every `match` on `Event`, so it waits for a major version.
       for `scripts/mobile.py`; `POST_NOTIFICATIONS` asked for at runtime by
       the notification backend. No general runtime request yet
 - [x] Clipboard (desktop and Android) and dialogs (desktop)
+- [x] Dialogs on Android: the document picker for open and save, and an
+      `AlertDialog`, through `DeweyActivity` (emulator verified). No
+      directory picking
 - [x] Notifications: `Command::notify`, desktop behind `notifications`,
       Android over JNI. Verified on the emulator; the desktop not yet by hand
 - [x] Notification tags: replace, cancel, and taps reaching `update`
@@ -328,8 +331,8 @@ duration breaks every `match` on `Event`, so it waits for a major version.
 - [ ] Deep links: registering the scheme on Windows and Linux, forwarding a
       link to the running instance, and macOS and iOS (Apple events winit
       0.30 does not pass on)
-- [ ] Desktop installers, an updater, dialogs on phones, the iOS
-      clipboard and notifications — the rest of what Tauri 2 ships as plugins
+- [ ] Desktop installers, an updater, the iOS clipboard, notifications and
+      dialogs — the rest of what Tauri 2 ships as plugins
       (docs/mobile.md compares)
 
 ---

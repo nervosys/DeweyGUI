@@ -54,7 +54,8 @@
 - **Native File Dialogs** — `Command::open_file`, `save_file` and
   `message_box`, answered as a message while the window keeps drawing. The
   system dialogs on Windows and macOS and the XDG portal on Linux, behind the
-  `dialogs` feature; cancelled where there is no backend (headless, phones)
+  `dialogs` feature; the document picker and `AlertDialog` on Android;
+  cancelled where there is no backend (headless, iOS)
 - **Clipboard** — `Command::copy_text` and `Command::read_clipboard`: the
   system clipboard on the desktop, `ClipboardManager` on Android, a clipboard
   of its own in the headless driver. Text only; none on iOS yet

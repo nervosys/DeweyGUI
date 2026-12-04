@@ -154,26 +154,33 @@ impl<M: Model + 'static> Program<M> {
             });
         }
 
-        // Android's clipboard and notifications, unless the application
-        // brought its own. No
-        // dialogs: the system's file picker answers through an activity
-        // result, which a native activity has no way to receive yet.
+        // Taps on notifications and deep links: the one that started this
+        // process, and later ones while it runs. And whether the activity is
+        // DeweyActivity, which dialogs go through.
+        #[cfg(target_os = "android")]
+        let bridged = android_intents::install(&android_app, self.inbox.taps(), self.inbox.links());
+        // Android's clipboard, dialogs and notifications, unless the
+        // application brought its own. Dialogs need DeweyActivity: the
+        // document picker answers in onActivityResult, which NativeActivity
+        // drops, and an AlertDialog is built on the UI thread.
         #[cfg(target_os = "android")]
         self.inbox.provide(crate::runtime::Services {
             clipboard: std::sync::Arc::new(AndroidClipboard {
                 app: android_app.clone(),
             }),
-            dialogs: std::sync::Arc::new(crate::dialog::NullDialogBackend),
+            dialogs: if bridged {
+                std::sync::Arc::new(android_dialogs::AndroidDialogs {
+                    app: android_app.clone(),
+                })
+            } else {
+                std::sync::Arc::new(crate::dialog::NullDialogBackend)
+            },
             notifications: std::sync::Arc::new(AndroidNotifications {
                 app: android_app.clone(),
                 asked: std::sync::atomic::AtomicBool::new(false),
                 next_id: std::sync::atomic::AtomicI32::new(1),
             }),
         });
-        // Taps on notifications and deep links: the one that started this
-        // process, and later ones while it runs.
-        #[cfg(target_os = "android")]
-        android_intents::install(&android_app, self.inbox.taps(), self.inbox.links());
 
         let title = self.model.title().to_string();
         let size = (self.options.width, self.options.height);
@@ -961,6 +968,12 @@ impl crate::notification::NotificationBackend for AndroidNotifications {
 /// that starts the application still arrives; one on a running application
 /// only brings it forward, and a deep link to a running application is lost.
 #[cfg(target_os = "android")]
+mod android_dialogs;
+
+#[cfg(any(target_os = "android", target_os = "linux"))]
+mod staging;
+
+#[cfg(target_os = "android")]
 mod android_intents {
     use super::AndroidApp;
     use crate::notification::NotificationTaps;
@@ -1130,32 +1143,58 @@ mod android_intents {
     /// Report taps to `taps` and links to `links`: the one in the intent
     /// that started the activity, now, and later ones as they come, if the
     /// activity is `DeweyActivity`.
-    pub(super) fn install(app: &AndroidApp, taps: NotificationTaps, links: LinkSink) {
+    ///
+    /// Returns whether the activity is `DeweyActivity`, whose native methods
+    /// are now registered: dialogs need them too.
+    pub(super) fn install(app: &AndroidApp, taps: NotificationTaps, links: LinkSink) -> bool {
         *TAPS.lock().unwrap_or_else(|e| e.into_inner()) = Some(taps);
         *LINKS.lock().unwrap_or_else(|e| e.into_inner()) = Some(links);
 
+        let mut bridged = false;
         // SAFETY: as in `android_window_insets`.
         let vm = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast()) };
         let result = vm.attach_current_thread(|env| -> jni::errors::Result<Option<Arrived>> {
             let activity = unsafe { JObject::from_raw(env, app.activity_as_ptr().cast()) };
             let class = env.get_object_class(&activity)?;
-            // SAFETY: `dewey_intent` takes (env, this, Intent) and returns
-            // nothing, as `(Landroid/content/Intent;)V` says.
-            let methods = [unsafe {
-                jni::NativeMethod::from_raw_parts(
-                    jni_str!("deweyIntent"),
-                    jni_str!("(Landroid/content/Intent;)V"),
-                    dewey_intent as *mut std::ffi::c_void,
-                )
-            }];
+            // SAFETY: each function takes (env, this) and then the
+            // arguments its signature names, in order, and returns nothing.
+            let methods = unsafe {
+                [
+                    jni::NativeMethod::from_raw_parts(
+                        jni_str!("deweyIntent"),
+                        jni_str!("(Landroid/content/Intent;)V"),
+                        dewey_intent as *mut std::ffi::c_void,
+                    ),
+                    jni::NativeMethod::from_raw_parts(
+                        jni_str!("deweyActivityResult"),
+                        jni_str!("(IILandroid/content/Intent;)V"),
+                        super::android_dialogs::dewey_activity_result as *mut std::ffi::c_void,
+                    ),
+                    jni::NativeMethod::from_raw_parts(
+                        jni_str!("deweyMessageAnswered"),
+                        jni_str!("(IZ)V"),
+                        super::android_dialogs::dewey_message_answered as *mut std::ffi::c_void,
+                    ),
+                ]
+            };
             // SAFETY: the method table above is valid for the call.
             match unsafe { env.register_native_methods(&class, &methods) } {
-                Ok(()) => log::debug!("notification taps and deep links: DeweyActivity"),
-                Err(e) => log::info!(
-                    "the activity is not DeweyActivity ({e}): while the application runs, a \
-                     tap on a notification only brings it forward and a deep link is lost. \
-                     scripts/mobile.py builds DeweyActivity when it finds a JDK."
-                ),
+                Ok(()) => {
+                    bridged = true;
+                    log::debug!("notification taps, deep links and dialogs: DeweyActivity");
+                }
+                Err(e) => {
+                    // RegisterNatives leaves NoSuchMethodError pending.
+                    if env.exception_check() {
+                        env.exception_clear();
+                    }
+                    log::info!(
+                        "the activity is not DeweyActivity ({e}): while the application runs, \
+                         a tap on a notification only brings it forward, a deep link is lost, \
+                         and there are no dialogs. scripts/mobile.py builds DeweyActivity \
+                         when it finds a JDK."
+                    )
+                }
             }
             let intent = env
                 .call_method(
@@ -1172,6 +1211,7 @@ mod android_intents {
             Ok(None) => {}
             Err(e) => log::warn!("could not read the intent that started the activity: {e}"),
         }
+        bridged
     }
 }
 

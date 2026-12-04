@@ -19,6 +19,9 @@
 //!   locked screen shows only "Reminder". Android 13 and later ask for
 //!   permission the first time, and drop that one; Remind again once it is
 //!   allowed.
+//! - **Dialogs.** Export on an open note saves it as a text document where
+//!   the system's picker says; Import on the list picks text documents, asks
+//!   whether to add them, and says how many it added.
 //! - **Deep links.** `dewey-notes://note/3` opens note 3, from a page in a
 //!   browser, another application, or
 //!   `adb shell am start -a android.intent.action.VIEW -d dewey-notes://note/3`.
@@ -27,6 +30,7 @@
 //! `adb forward tcp:7878 tcp:7878`, then speak the protocol to port 7878.
 
 use dewey::backend::mobile_host::MobileOptions;
+use dewey::dialog::{FileFilter, MessageBox, MessageBoxResult, OpenFileDialog, SaveFileDialog};
 use dewey::mobile::{Insets, MobileEvent};
 use dewey::notification::{LockScreen, Notification};
 use dewey::prelude::*;
@@ -48,6 +52,8 @@ pub struct Notes {
     suspended: u32,
     resumed: u32,
     insets: Insets,
+    /// Notes picked for import, waiting for the user to say yes.
+    importing: Vec<String>,
 }
 
 impl Default for Notes {
@@ -62,6 +68,7 @@ impl Default for Notes {
             suspended: 0,
             resumed: 0,
             insets: Insets::ZERO,
+            importing: Vec::new(),
         }
     }
 }
@@ -78,6 +85,18 @@ pub enum Msg {
     Paste,
     Pasted(Option<String>),
     Remind,
+    /// Pick text documents to add as notes.
+    Import,
+    /// The documents picked, as copies the application can read.
+    Picked(Vec<std::path::PathBuf>),
+    /// Whether to add what was picked.
+    ImportAnswered(MessageBoxResult),
+    /// A message was closed, and nothing follows from it.
+    Dismissed,
+    /// Save the open note as a text document.
+    Export,
+    /// Where to save it; `None` if the user backed out.
+    ExportTo(Option<std::path::PathBuf>),
     /// The notification with this tag was tapped.
     Reminded(String),
     /// A deep link with the application's scheme, `dewey-notes://note/<id>`.
@@ -141,6 +160,65 @@ impl Model for Notes {
                             .tag(tag(self.ids[i]))
                             .lock_screen(LockScreen::Redacted("Reminder".into())),
                     );
+                }
+            }
+            Msg::Import => {
+                return Command::open_file(
+                    OpenFileDialog::new("Import notes")
+                        .with_filter(text_files())
+                        .with_multiple(true),
+                    Msg::Picked,
+                );
+            }
+            Msg::Picked(paths) => {
+                self.importing = paths
+                    .iter()
+                    .filter_map(|p| std::fs::read_to_string(p).ok())
+                    .map(|text| text.trim().to_string())
+                    .filter(|text| !text.is_empty())
+                    .collect();
+                let n = self.importing.len();
+                if n > 0 {
+                    return Command::message_box(
+                        MessageBox::new("Import", format!("Add {n} note(s)?")).with_cancel(),
+                        Msg::ImportAnswered,
+                    );
+                }
+            }
+            Msg::ImportAnswered(answer) => {
+                let notes = std::mem::take(&mut self.importing);
+                if answer == MessageBoxResult::Ok {
+                    let n = notes.len();
+                    for note in notes {
+                        self.notes.insert(0, note);
+                        self.ids.insert(0, self.next_id);
+                        self.next_id += 1;
+                    }
+                    return Command::message_box(
+                        MessageBox::new("Imported", format!("Added {n} note(s).")),
+                        |_| Msg::Dismissed,
+                    );
+                }
+            }
+            Msg::Dismissed => {}
+            Msg::Export => {
+                if let Some(i) = self.open.filter(|&i| i < self.notes.len()) {
+                    return Command::save_file(
+                        SaveFileDialog::new("Export note")
+                            .with_name(format!("note-{}.txt", self.ids[i]))
+                            .with_filter(text_files()),
+                        Msg::ExportTo,
+                    );
+                }
+            }
+            Msg::ExportTo(path) => {
+                let note = self.open.and_then(|i| self.notes.get(i));
+                let written = match (path, note) {
+                    (Some(path), Some(note)) => std::fs::write(&path, note).map_err(|e| (path, e)),
+                    _ => Ok(()),
+                };
+                if let Err((path, e)) = written {
+                    log::warn!("could not export to {}: {e}", path.display());
                 }
             }
             Msg::Reminded(tag) => {
@@ -267,7 +345,7 @@ impl Notes {
         frame.painter().pop_clip();
 
         self.header(format!("Notes ({})", self.notes.len()), parts[0], frame);
-        let input = parts[1].cols_of(&[parts[1].width - 176.0, 88.0, 88.0]);
+        let input = parts[1].cols_of(&[parts[1].width - 240.0, 80.0, 80.0, 80.0]);
         let mut state = TextInputState::new();
         state.text = self.draft.clone();
         state.cursor = self.draft.chars().count();
@@ -283,10 +361,13 @@ impl Notes {
         Button::new("Add")
             .action("add", Msg::Add)
             .render(input[2].inner(&Margin::uniform(4.0)), frame);
+        Button::new("Import")
+            .action("import", Msg::Import)
+            .render(input[3].inner(&Margin::uniform(4.0)), frame);
     }
 
     fn detail(&self, i: usize, area: Rect, frame: &mut Frame<'_>) {
-        let rows = area.rows_of(&[50.0, 80.0, 52.0, 52.0, 52.0, 52.0]);
+        let rows = area.rows_of(&[50.0, 80.0, 52.0, 52.0, 52.0, 52.0, 52.0]);
         self.header("Note".into(), rows[0], frame);
         Label::new(self.notes.get(i).cloned().unwrap_or_default())
             .agent_id("note_text")
@@ -304,7 +385,15 @@ impl Notes {
         Button::new("Remind")
             .action("remind", Msg::Remind)
             .render(rows[5].inner(&Margin::uniform(4.0)), frame);
+        Button::new("Export")
+            .action("export", Msg::Export)
+            .render(rows[6].inner(&Margin::uniform(4.0)), frame);
     }
+}
+
+/// Plain text, the only kind of document Import and Export deal in.
+fn text_files() -> FileFilter {
+    FileFilter::new("Text", vec!["txt".into()])
 }
 
 /// The tag of the note with this id's notification.

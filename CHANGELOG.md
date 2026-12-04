@@ -26,6 +26,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Dialogs on Android.** `Command::open_file`, `save_file` and
+  `message_box` show the system's document picker and an `AlertDialog`,
+  through `DeweyActivity`'s new `onActivityResult` and a hop to the UI
+  thread. Open answers with copies of the picked documents in the cache
+  directory. Save answers with a file there that is copied into the chosen
+  document whenever a write to it is closed. Directory picking is not
+  supported. Without `DeweyActivity` (no JDK at build time), dialogs still
+  answer as if cancelled.
 - **Deep links.** `Program::on_deep_link(["notes"], Msg::Link)`, also on
   `AgpuProgram` and `HeadlessDriver` (`open_deep_link` opens one in a test),
   and the `deep_link` module (`scheme`, `has_scheme`, `from_args`). On Android

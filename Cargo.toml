@@ -196,5 +196,11 @@ egui-winit = { version = "0.31", optional = true, default-features = false, feat
 # The safe area lives in Java's `WindowInsets`, which a native activity is not
 # told about. The version android-activity already depends on.
 jni = { version = "0.22", optional = true }
-# To recognise the emulator, whose Vulkan driver takes a second a frame.
+# To recognise the emulator, whose Vulkan driver takes a second a frame, and
+# to watch the file a save on a phone is staged in (inotify).
+libc = { version = "0.2", optional = true }
+
+# The staged save is Linux code (inotify), so it is also built, and tested,
+# on Linux with the `mobile` feature.
+[target.'cfg(target_os = "linux")'.dependencies]
 libc = { version = "0.2", optional = true }

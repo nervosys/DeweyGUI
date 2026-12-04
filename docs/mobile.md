@@ -228,7 +228,7 @@ feature by feature:
 | Auto-updater | **No** | Plugin |
 | System tray | Yes (`system-tray`) | Yes |
 | Multiple windows | **No** (`WindowManager` keeps records, opens nothing) | Yes |
-| File and message dialogs | Desktop only (`dialogs` feature); **none on phones** — the Android picker answers through an activity result a native activity cannot receive yet | Plugin |
+| File and message dialogs | Desktop (`dialogs` feature) and Android (document picker, `AlertDialog`; emulator verified). Open answers with copies, Save with a file mirrored into the document; no directory picking on Android; **none on iOS** | Plugin |
 | Clipboard | Desktop and Android (text; Android exercised on the emulator); **none on iOS** | Plugin |
 | Notifications | Desktop (`notifications` feature) and Android, which asks for `POST_NOTIFICATIONS` on first use. Tags replace, cancel and report taps to `update` on Android and Linux, not on Windows or macOS; lock-screen privacy on Android. **None on iOS**; no action buttons | Plugin |
 | Deep links / URL schemes | `Program::on_deep_link`. Android (emulator verified, running and cold); Windows and Linux when started with the link, the scheme registered by hand and **no forwarding to a running instance**; **none on macOS or iOS** | Plugin |
@@ -243,7 +243,7 @@ application's *interface* needs, on Android today. The bolded rows are what
 remains for the rest: packaging (AAB, IPA, desktop installers, signing for
 stores), the platform services Tauri ships as plugins (desktop deep-link
 registration and single-instance forwarding, deep links on Apple platforms, an
-updater, dialogs on phones, the iOS clipboard and notifications), real
+updater, the iOS clipboard, notifications and dialogs), real
 multiple windows, and an iOS run on real hardware.
 
 ### Notifications on Android
@@ -359,3 +359,48 @@ not built.
 
 **macOS and iOS** send links as Apple events to the application delegate,
 which winit 0.30 does not pass on. They are not delivered.
+
+### Dialogs on Android
+
+`Command::open_file`, `save_file` and `message_box` work on Android as on
+the desktop: the dialog runs on a task thread, the application keeps
+drawing, and the answer arrives as a message. Open and Save show the
+system's document picker (`ACTION_OPEN_DOCUMENT`, `ACTION_CREATE_DOCUMENT`);
+a message is an `AlertDialog` with OK, and Cancel when asked for.
+
+Both go through `DeweyActivity`: the picker answers in `onActivityResult`,
+which `NativeActivity` drops, and an `AlertDialog` has to be built on the UI
+thread, which native code has no way to post to. Without a JDK when the APK
+is built, every dialog answers as if cancelled.
+
+A document on Android has no path, only a `content://` URI, and a dialog
+answers with paths. So:
+
+- **Open** copies each picked document into the application's cache
+  directory, under the document's own name, and answers with the copies.
+  Android may clear the cache while the application is not running.
+- **Save** answers with a file in the cache directory, named as the document
+  is, and keeps the document open. Each time a write to that file is closed —
+  `std::fs::write` returning, a `File` dropped, a temporary file renamed over
+  it — its contents are copied into the document. A path to the open
+  document itself (`/proc/self/fd/<n>`) was tried first; reopening it is
+  refused, because the file belongs to the storage provider.
+- **Filters** become MIME types. The picker filters by type, not extension,
+  so an extension Android has no type for means every document is offered.
+- **Picking a directory** is not supported: the tree picker answers with a
+  tree URI, which no copy or path stands in for.
+
+Exercised on the emulator (API 36), through the mobile example's Export and
+Import, the model read over the agent protocol and the system UI driven with
+`uiautomator`:
+
+- **Save.** Export on Note 1 offered `note-1.txt` in Downloads. After SAVE,
+  `/sdcard/Download/note-1.txt` held "Note 1".
+- **Open, then Cancel.** Import offered that document. The copy was read,
+  the confirmation asked "Add 1 note(s)?", and Cancel left 30 notes.
+- **Open, then OK.** 31 notes, the first "Note 1", then an OK-only "Imported"
+  message, which Back dismissed.
+- **Backing out.** Back in either picker changed nothing.
+
+All of it in one process. The copying a save does is tested on Linux, where it
+runs as well (`mobile_host/staging.rs`).
