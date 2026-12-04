@@ -313,10 +313,15 @@ duration breaks every `match` on `Event`, so it waits for a major version.
       without one, TCP serves whoever connects and logs a warning
 - [x] `scripts/mobile.py`: an APK built, signed and installed without Gradle
 - [ ] Android App Bundle (AAB) for the Play Store, and an Xcode project / IPA
-- [ ] Runtime permissions beyond `INTERNET`
+- [~] Permissions beyond `INTERNET`: declared through `permissions = [...]`
+      for `scripts/mobile.py`; `POST_NOTIFICATIONS` asked for at runtime by
+      the notification backend. No general runtime request yet
 - [x] Clipboard (desktop and Android) and dialogs (desktop)
-- [ ] Desktop installers, an updater, notifications, deep links, dialogs on
-      phones, the iOS clipboard — the rest of what Tauri 2 ships as plugins
+- [x] Notifications: `Command::notify`, desktop behind `notifications`,
+      Android over JNI. Verified on the emulator; the desktop not yet by hand
+- [ ] Notification taps reaching `update`, and actions on a notification
+- [ ] Desktop installers, an updater, deep links, dialogs on phones, the iOS
+      clipboard and notifications — the rest of what Tauri 2 ships as plugins
       (docs/mobile.md compares)
 
 ---

@@ -413,6 +413,15 @@ impl<M: Model + 'static> AgpuProgram<M> {
         self
     }
 
+    /// The same as [`Program::with_notifications`](crate::runtime::Program::with_notifications).
+    pub fn with_notifications(
+        self,
+        notifications: impl crate::notification::NotificationBackend + 'static,
+    ) -> Self {
+        self.inbox.set_notifications(Arc::new(notifications));
+        self
+    }
+
     /// Override the default program options.
     pub fn with_options(mut self, options: ProgramOptions) -> Self {
         self.options = options;
@@ -570,7 +579,7 @@ impl<M: Model + 'static> RunningApp<M> {
         // else to draw.
         let wake = Arc::clone(&window);
         inbox.set_waker(move || wake.request_redraw());
-        inbox.provide(crate::runtime::Services::native());
+        inbox.provide(crate::runtime::Services::native(model.title()));
 
         // Create wgpu instance with preferred backend
         let backends = backend.to_backends();
@@ -967,7 +976,8 @@ impl<M: Model + 'static> RunningApp<M> {
             | Command::ReadClipboard(_)
             | Command::OpenFile { .. }
             | Command::SaveFile { .. }
-            | Command::ShowMessage { .. } => unreachable!("carried out by the inbox above"),
+            | Command::ShowMessage { .. }
+            | Command::Notify(_) => unreachable!("carried out by the inbox above"),
         }
     }
 }

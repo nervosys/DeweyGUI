@@ -41,3 +41,6 @@ env_logger = "0.11"
 [package.metadata.dewey.mobile]
 app_id = "ai.nervosys.dewey.notes"
 label = "Dewey Notes"
+# Remind posts a notification, which Android 13 and later allow only with
+# this declared and granted.
+permissions = ["POST_NOTIFICATIONS"]

@@ -47,6 +47,9 @@ jobs:
       # warnings as errors, and on Windows and macOS below. No job opens one;
       # a dialog needs someone to answer it.
       - run: cargo clippy --features dialogs --all-targets -- -D warnings
+      # Desktop notifications: the freedesktop service over zbus here, toasts
+      # and Notification Center below. No job shows one.
+      - run: cargo clippy --features notifications --all-targets -- -D warnings
 
       # `system-tray` needs GTK on Linux, so it is compiled on the
       # cross-platform job below rather than here. It arrived as a whole
@@ -120,6 +123,7 @@ jobs:
       # would need libgtk-3-dev before this could run there.
       - run: cargo test --features system-tray
       - run: cargo test --features dialogs
+      - run: cargo test --features notifications
 
   # Android: the library for both ABIs a release ships, and an installable
   # APK of the example, built by the same script a developer runs. Nothing

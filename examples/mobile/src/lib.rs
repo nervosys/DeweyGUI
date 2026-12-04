@@ -11,6 +11,11 @@
 //!   sent to the background and brought back.
 //! - **The safe area.** Everything is laid out inside the system bars; the
 //!   header says how large they are.
+//! - **The clipboard.** Copy on an open note puts it on the system clipboard;
+//!   Paste on the list appends the clipboard's text to the draft.
+//! - **Notifications.** Remind on an open note posts it as a notification.
+//!   Android 13 and later ask for permission the first time, and drop that
+//!   one; Remind again once it is allowed.
 //!
 //! And an agent can drive all of it: build with `--features agent` and
 //! `adb forward tcp:7878 tcp:7878`, then speak the protocol to port 7878.
@@ -56,6 +61,10 @@ pub enum Msg {
     Open(usize),
     Close,
     Delete,
+    Copy,
+    Paste,
+    Pasted(Option<String>),
+    Remind,
     Mobile(MobileEvent),
 }
 
@@ -87,10 +96,26 @@ impl Model for Notes {
             Msg::Open(i) => self.open = Some(i),
             Msg::Close => self.open = None,
             Msg::Delete => {
-                if let Some(i) = self.open.take() {
-                    if i < self.notes.len() {
-                        self.notes.remove(i);
-                    }
+                if let Some(i) = self.open.take().filter(|&i| i < self.notes.len()) {
+                    self.notes.remove(i);
+                }
+            }
+            Msg::Copy => {
+                if let Some(note) = self.open.and_then(|i| self.notes.get(i)) {
+                    return Command::copy_text(note.clone());
+                }
+            }
+            Msg::Paste => return Command::read_clipboard(Msg::Pasted),
+            Msg::Pasted(text) => {
+                if let Some(text) = text {
+                    self.draft.push_str(&text);
+                }
+            }
+            Msg::Remind => {
+                if let Some(note) = self.open.and_then(|i| self.notes.get(i)) {
+                    return Command::notify(
+                        dewey::notification::Notification::new("Reminder").body(note.clone()),
+                    );
                 }
             }
             Msg::Mobile(MobileEvent::Suspended) => self.suspended += 1,
@@ -174,7 +199,12 @@ impl Notes {
         let offset = self.scroll.borrow().offset_y;
         frame.painter().push_clip(list);
         for (i, note) in self.notes.iter().enumerate() {
-            let row = Rect::new(list.x, list.y + i as f32 * ROW - offset, list.width, ROW - 6.0);
+            let row = Rect::new(
+                list.x,
+                list.y + i as f32 * ROW - offset,
+                list.width,
+                ROW - 6.0,
+            );
             // Only the part of a row inside the list can be tapped.
             let Some(visible) = row.intersection(&list) else {
                 continue;
@@ -189,7 +219,7 @@ impl Notes {
         frame.painter().pop_clip();
 
         self.header(format!("Notes ({})", self.notes.len()), parts[0], frame);
-        let input = parts[1].cols_of(&[parts[1].width - 88.0, 88.0]);
+        let input = parts[1].cols_of(&[parts[1].width - 176.0, 88.0, 88.0]);
         let mut state = TextInputState::new();
         state.text = self.draft.clone();
         state.cursor = self.draft.chars().count();
@@ -199,13 +229,16 @@ impl Notes {
                 app.draft = text.into();
             })
             .render(input[0].inner(&Margin::uniform(4.0)), frame, &mut state);
+        Button::new("Paste")
+            .action("paste", Msg::Paste)
+            .render(input[1].inner(&Margin::uniform(4.0)), frame);
         Button::new("Add")
             .action("add", Msg::Add)
-            .render(input[1].inner(&Margin::uniform(4.0)), frame);
+            .render(input[2].inner(&Margin::uniform(4.0)), frame);
     }
 
     fn detail(&self, i: usize, area: Rect, frame: &mut Frame<'_>) {
-        let rows = area.rows_of(&[50.0, 80.0, 52.0, 52.0]);
+        let rows = area.rows_of(&[50.0, 80.0, 52.0, 52.0, 52.0, 52.0]);
         self.header("Note".into(), rows[0], frame);
         Label::new(self.notes.get(i).cloned().unwrap_or_default())
             .agent_id("note_text")
@@ -217,6 +250,12 @@ impl Notes {
         Button::new("Delete")
             .action("delete", Msg::Delete)
             .render(rows[3].inner(&Margin::uniform(4.0)), frame);
+        Button::new("Copy")
+            .action("copy", Msg::Copy)
+            .render(rows[4].inner(&Margin::uniform(4.0)), frame);
+        Button::new("Remind")
+            .action("remind", Msg::Remind)
+            .render(rows[5].inner(&Margin::uniform(4.0)), frame);
     }
 }
 

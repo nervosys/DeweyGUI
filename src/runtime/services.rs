@@ -12,6 +12,7 @@
 
 use crate::clipboard::{ClipboardBackend, MemoryClipboard};
 use crate::dialog::{DialogBackend, NullDialogBackend};
+use crate::notification::{NotificationBackend, NotificationLog};
 use std::sync::Arc;
 
 pub(crate) type Dialogs = Arc<dyn DialogBackend + Send + Sync>;
@@ -20,6 +21,7 @@ pub(crate) type Dialogs = Arc<dyn DialogBackend + Send + Sync>;
 pub(crate) struct Services {
     pub(crate) clipboard: Arc<dyn ClipboardBackend>,
     pub(crate) dialogs: Dialogs,
+    pub(crate) notifications: Arc<dyn NotificationBackend>,
 }
 
 impl Services {
@@ -30,6 +32,7 @@ impl Services {
         Self {
             clipboard: Arc::new(MemoryClipboard::new()),
             dialogs: Arc::new(NullDialogBackend),
+            notifications: Arc::new(NotificationLog::new()),
         }
     }
 
@@ -37,8 +40,11 @@ impl Services {
     /// On a phone, nothing here: Android's mobile host provides its own
     /// clipboard before this is asked, and iOS has none yet. Native dialogs
     /// on the desktop with the `dialogs` feature; cancelled everywhere else.
+    /// Desktop notifications under `app_name` with the `notifications`
+    /// feature; refused everywhere else, Android's host again providing its
+    /// own first.
     #[cfg(any(feature = "egui-backend", feature = "agpu-backend"))]
-    pub(crate) fn native() -> Self {
+    pub(crate) fn native(app_name: &str) -> Self {
         #[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
         let clipboard: Arc<dyn ClipboardBackend> =
             Arc::new(crate::clipboard::SystemClipboard::new());
@@ -56,6 +62,25 @@ impl Services {
         )))]
         let dialogs: Dialogs = Arc::new(NullDialogBackend);
 
-        Self { clipboard, dialogs }
+        #[cfg(all(
+            feature = "notifications",
+            not(any(target_os = "android", target_os = "ios", target_arch = "wasm32"))
+        ))]
+        let notifications: Arc<dyn NotificationBackend> =
+            Arc::new(crate::notification::DesktopNotifications::new(app_name));
+        #[cfg(not(all(
+            feature = "notifications",
+            not(any(target_os = "android", target_os = "ios", target_arch = "wasm32"))
+        )))]
+        let notifications: Arc<dyn NotificationBackend> = {
+            let _ = app_name;
+            Arc::new(crate::notification::NoNotifications)
+        };
+
+        Self {
+            clipboard,
+            dialogs,
+            notifications,
+        }
     }
 }

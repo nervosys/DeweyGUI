@@ -148,6 +148,9 @@ pub enum Command<Msg> {
         message: crate::dialog::MessageBox,
         on_close: Box<dyn FnOnce(crate::dialog::MessageBoxResult) -> Msg + Send>,
     },
+    /// Show a system notification, on a task thread. Nothing comes back. See
+    /// [`crate::notification`] for where it appears.
+    Notify(crate::notification::Notification),
 }
 
 impl<Msg> Command<Msg> {
@@ -213,6 +216,19 @@ impl<Msg> Command<Msg> {
         }
     }
 
+    /// Show a system notification: [`Command::Notify`].
+    ///
+    /// ```
+    /// use dewey::notification::Notification;
+    /// use dewey::prelude::*;
+    ///
+    /// let remind: Command<()> =
+    ///     Command::notify(Notification::new("Stand up").body("You have been sitting an hour"));
+    /// ```
+    pub fn notify(notification: crate::notification::Notification) -> Self {
+        Self::Notify(notification)
+    }
+
     /// Show a message box, and deliver `then(button)`.
     pub fn message_box(
         message: crate::dialog::MessageBox,
@@ -270,6 +286,7 @@ impl<Msg: std::fmt::Debug> std::fmt::Debug for Command<Msg> {
             Self::ReadClipboard(_) => write!(f, "ReadClipboard(<fn>)"),
             Self::OpenFile { dialog, .. } => f.debug_tuple("OpenFile").field(dialog).finish(),
             Self::SaveFile { dialog, .. } => f.debug_tuple("SaveFile").field(dialog).finish(),
+            Self::Notify(n) => f.debug_tuple("Notify").field(n).finish(),
             Self::ShowMessage { message, .. } => {
                 f.debug_tuple("ShowMessage").field(message).finish()
             }
@@ -1349,6 +1366,18 @@ impl<M: Model + 'static> Program<M> {
         self
     }
 
+    /// Show notifications through `notifications` instead of the platform's.
+    /// A test passes an `Arc<NotificationLog>` and keeps a clone to read what
+    /// was sent. See [`crate::notification`].
+    pub fn with_notifications(
+        self,
+        notifications: impl crate::notification::NotificationBackend + 'static,
+    ) -> Self {
+        self.inbox
+            .set_notifications(std::sync::Arc::new(notifications));
+        self
+    }
+
     /// Serve the agent protocol on stdin/stdout while the window is open.
     ///
     /// Until this existed an application was agent-driven or windowed and
@@ -1654,7 +1683,7 @@ impl<M: Model + 'static> DeweyApp<M> {
         // moved.
         let repaint = ctx.clone();
         inbox.set_waker(move || repaint.request_repaint());
-        inbox.provide(Services::native());
+        inbox.provide(Services::native(driver.model().title()));
         driver.host_inbox(inbox);
 
         // The reader thread parses stdin and waits on the frame loop for each
@@ -1931,7 +1960,8 @@ impl<M: Model + 'static> DeweyApp<M> {
             | Command::ReadClipboard(_)
             | Command::OpenFile { .. }
             | Command::SaveFile { .. }
-            | Command::ShowMessage { .. } => unreachable!("carried out by the inbox above"),
+            | Command::ShowMessage { .. }
+            | Command::Notify(_) => unreachable!("carried out by the inbox above"),
         }
     }
 }

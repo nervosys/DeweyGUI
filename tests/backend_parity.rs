@@ -809,12 +809,12 @@ fn every_host_provides_a_clipboard_and_dialogs() {
         (
             "the default backend",
             "src/runtime/mod.rs",
-            "provide(Services::native())",
+            "provide(Services::native(",
         ),
         (
             "the agpu backend",
             "src/backend/agpu_backend.rs",
-            "provide(crate::runtime::Services::native())",
+            "provide(crate::runtime::Services::native(",
         ),
         (
             "the headless driver",
@@ -837,4 +837,18 @@ fn every_host_provides_a_clipboard_and_dialogs() {
             "{name} does not give the inbox its platform's clipboard and dialogs"
         );
     }
+}
+
+/// Android's host provides notifications of its own, as it does a clipboard:
+/// without them `Services::native` refuses every one on a phone.
+#[test]
+fn the_phone_host_provides_notifications() {
+    let text: String = source("src/backend/mobile_host.rs")
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    assert!(
+        text.contains("notifications:std::sync::Arc::new(AndroidNotifications"),
+        "the phone host no longer gives the inbox Android's notifications"
+    );
 }

@@ -154,7 +154,8 @@ impl<M: Model + 'static> Program<M> {
             });
         }
 
-        // Android's clipboard, unless the application brought its own. No
+        // Android's clipboard and notifications, unless the application
+        // brought its own. No
         // dialogs: the system's file picker answers through an activity
         // result, which a native activity has no way to receive yet.
         #[cfg(target_os = "android")]
@@ -163,6 +164,11 @@ impl<M: Model + 'static> Program<M> {
                 app: android_app.clone(),
             }),
             dialogs: std::sync::Arc::new(crate::dialog::NullDialogBackend),
+            notifications: std::sync::Arc::new(AndroidNotifications {
+                app: android_app.clone(),
+                asked: std::sync::atomic::AtomicBool::new(false),
+                next_id: std::sync::atomic::AtomicI32::new(1),
+            }),
         });
 
         let title = self.model.title().to_string();
@@ -547,6 +553,258 @@ impl crate::clipboard::ClipboardBackend for AndroidClipboard {
                 false
             }
         }
+    }
+}
+
+/// Android's notifications, through `NotificationManager` over JNI.
+///
+/// Each is posted on one channel, "Notifications", created the first time and
+/// left alone after (creating an existing channel changes nothing, so a user
+/// who silenced it stays silenced). Tapping one opens the application.
+///
+/// From Android 13 (API 33) posting needs `POST_NOTIFICATIONS`, declared in
+/// the manifest (`permissions = ["POST_NOTIFICATIONS"]` for
+/// `scripts/mobile.py`) and granted by the user. The first notification sent
+/// without it asks for it, once per launch, and is dropped: the answer comes
+/// back through an activity callback a native activity cannot receive, so
+/// there is nothing to wait on. Later ones post once the user has allowed it.
+#[cfg(target_os = "android")]
+struct AndroidNotifications {
+    app: AndroidApp,
+    asked: std::sync::atomic::AtomicBool,
+    next_id: std::sync::atomic::AtomicI32,
+}
+
+#[cfg(target_os = "android")]
+impl AndroidNotifications {
+    /// `requestPermissions`' request code, which nothing reads.
+    const REQUEST_CODE: i32 = 0x6465;
+    /// `NotificationManager.IMPORTANCE_DEFAULT`: a sound, no pop-up.
+    const IMPORTANCE_DEFAULT: i32 = 3;
+    /// `PendingIntent.FLAG_IMMUTABLE`, required from API 31.
+    const FLAG_IMMUTABLE: i32 = 0x0400_0000;
+    /// `Intent.FLAG_ACTIVITY_NEW_TASK | FLAG_ACTIVITY_SINGLE_TOP`: bring the
+    /// running application's task forward and leave its activity as it is.
+    /// The launch intent alone started a second `NativeActivity` whenever the
+    /// task had not been started from the launcher (`am start`, an IDE), and
+    /// android-activity cannot run two in one process: the application
+    /// restarted and lost what was on screen.
+    const BRING_BACK: i32 = 0x1000_0000 | 0x2000_0000;
+}
+
+#[cfg(target_os = "android")]
+impl crate::notification::NotificationBackend for AndroidNotifications {
+    fn notify(&self, notification: &crate::notification::Notification) -> bool {
+        use jni::objects::{JObject, JValue};
+        use jni::{jni_sig, jni_str};
+        use std::sync::atomic::Ordering;
+
+        // SAFETY: as in `android_window_insets`.
+        let vm = unsafe { jni::JavaVM::from_raw(self.app.vm_as_ptr().cast()) };
+        let result = vm.attach_current_thread(|env| -> jni::errors::Result<bool> {
+            let activity = unsafe { JObject::from_raw(env, self.app.activity_as_ptr().cast()) };
+
+            let sdk = env
+                .get_static_field(
+                    jni_str!("android/os/Build$VERSION"),
+                    jni_str!("SDK_INT"),
+                    jni_sig!("I"),
+                )?
+                .i()?;
+            if sdk >= 33 {
+                let permission = env.new_string("android.permission.POST_NOTIFICATIONS")?;
+                let granted = env
+                    .call_method(
+                        &activity,
+                        jni_str!("checkSelfPermission"),
+                        jni_sig!("(Ljava/lang/String;)I"),
+                        &[JValue::Object(&permission)],
+                    )?
+                    .i()?
+                    == 0;
+                if !granted {
+                    if !self.asked.swap(true, Ordering::SeqCst) {
+                        let wanted = env.new_object_array(
+                            1,
+                            jni_str!("java/lang/String"),
+                            &permission,
+                        )?;
+                        env.call_method(
+                            &activity,
+                            jni_str!("requestPermissions"),
+                            jni_sig!("([Ljava/lang/String;I)V"),
+                            &[JValue::Object(&wanted), JValue::Int(Self::REQUEST_CODE)],
+                        )?;
+                    }
+                    log::warn!(
+                        "notification dropped: POST_NOTIFICATIONS is not granted{}",
+                        if self.asked.load(Ordering::SeqCst) {
+                            " (asked the user)"
+                        } else {
+                            ""
+                        }
+                    );
+                    return Ok(false);
+                }
+            }
+
+            let service = env.new_string("notification")?;
+            let manager = env
+                .call_method(
+                    &activity,
+                    jni_str!("getSystemService"),
+                    jni_sig!("(Ljava/lang/String;)Ljava/lang/Object;"),
+                    &[JValue::Object(&service)],
+                )?
+                .l()?;
+            let channel_id = env.new_string("dewey")?;
+            let channel_name = env.new_string("Notifications")?;
+            let channel = env.new_object(
+                jni_str!("android/app/NotificationChannel"),
+                jni_sig!("(Ljava/lang/String;Ljava/lang/CharSequence;I)V"),
+                &[
+                    JValue::Object(&channel_id),
+                    JValue::Object(&channel_name),
+                    JValue::Int(Self::IMPORTANCE_DEFAULT),
+                ],
+            )?;
+            env.call_method(
+                &manager,
+                jni_str!("createNotificationChannel"),
+                jni_sig!("(Landroid/app/NotificationChannel;)V"),
+                &[JValue::Object(&channel)],
+            )?;
+
+            // The application's own icon, or the platform's information one
+            // for a package that has none.
+            let info = env
+                .call_method(
+                    &activity,
+                    jni_str!("getApplicationInfo"),
+                    jni_sig!("()Landroid/content/pm/ApplicationInfo;"),
+                    &[],
+                )?
+                .l()?;
+            let mut icon = env
+                .get_field(&info, jni_str!("icon"), jni_sig!("I"))?
+                .i()?;
+            if icon == 0 {
+                icon = env
+                    .get_static_field(
+                        jni_str!("android/R$drawable"),
+                        jni_str!("ic_dialog_info"),
+                        jni_sig!("I"),
+                    )?
+                    .i()?;
+            }
+
+            // Opens the application when the notification is tapped.
+            let package = env
+                .call_method(
+                    &activity,
+                    jni_str!("getPackageName"),
+                    jni_sig!("()Ljava/lang/String;"),
+                    &[],
+                )?
+                .l()?;
+            let packages = env
+                .call_method(
+                    &activity,
+                    jni_str!("getPackageManager"),
+                    jni_sig!("()Landroid/content/pm/PackageManager;"),
+                    &[],
+                )?
+                .l()?;
+            let launch = env
+                .call_method(
+                    &packages,
+                    jni_str!("getLaunchIntentForPackage"),
+                    jni_sig!("(Ljava/lang/String;)Landroid/content/Intent;"),
+                    &[JValue::Object(&package)],
+                )?
+                .l()?;
+
+            let title = env.new_string(&notification.title)?;
+            let body = env.new_string(&notification.body)?;
+            let builder = env.new_object(
+                jni_str!("android/app/Notification$Builder"),
+                jni_sig!("(Landroid/content/Context;Ljava/lang/String;)V"),
+                &[JValue::Object(&activity), JValue::Object(&channel_id)],
+            )?;
+            env.call_method(
+                &builder,
+                jni_str!("setSmallIcon"),
+                jni_sig!("(I)Landroid/app/Notification$Builder;"),
+                &[JValue::Int(icon)],
+            )?;
+            env.call_method(
+                &builder,
+                jni_str!("setContentTitle"),
+                jni_sig!("(Ljava/lang/CharSequence;)Landroid/app/Notification$Builder;"),
+                &[JValue::Object(&title)],
+            )?;
+            env.call_method(
+                &builder,
+                jni_str!("setContentText"),
+                jni_sig!("(Ljava/lang/CharSequence;)Landroid/app/Notification$Builder;"),
+                &[JValue::Object(&body)],
+            )?;
+            env.call_method(
+                &builder,
+                jni_str!("setAutoCancel"),
+                jni_sig!("(Z)Landroid/app/Notification$Builder;"),
+                &[JValue::Bool(true)],
+            )?;
+            if !launch.is_null() {
+                env.call_method(
+                    &launch,
+                    jni_str!("addFlags"),
+                    jni_sig!("(I)Landroid/content/Intent;"),
+                    &[JValue::Int(Self::BRING_BACK)],
+                )?;
+                let pending = env
+                    .call_static_method(
+                        jni_str!("android/app/PendingIntent"),
+                        jni_str!("getActivity"),
+                        jni_sig!(
+                            "(Landroid/content/Context;ILandroid/content/Intent;I)Landroid/app/PendingIntent;"
+                        ),
+                        &[
+                            JValue::Object(&activity),
+                            JValue::Int(0),
+                            JValue::Object(&launch),
+                            JValue::Int(Self::FLAG_IMMUTABLE),
+                        ],
+                    )?
+                    .l()?;
+                env.call_method(
+                    &builder,
+                    jni_str!("setContentIntent"),
+                    jni_sig!("(Landroid/app/PendingIntent;)Landroid/app/Notification$Builder;"),
+                    &[JValue::Object(&pending)],
+                )?;
+            }
+            let built = env
+                .call_method(
+                    &builder,
+                    jni_str!("build"),
+                    jni_sig!("()Landroid/app/Notification;"),
+                    &[],
+                )?
+                .l()?;
+            let id = self.next_id.fetch_add(1, Ordering::SeqCst);
+            env.call_method(
+                &manager,
+                jni_str!("notify"),
+                jni_sig!("(ILandroid/app/Notification;)V"),
+                &[JValue::Int(id), JValue::Object(&built)],
+            )?;
+            Ok(true)
+        });
+        result.unwrap_or_else(|e| {
+            log::warn!("could not post a notification: {e}");
+            false
+        })
     }
 }
 

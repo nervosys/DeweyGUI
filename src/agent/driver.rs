@@ -136,6 +136,19 @@ impl<M: Model + 'static> HeadlessDriver<M> {
         self
     }
 
+    /// Show notifications through `notifications`. The driver starts with a
+    /// [`NotificationLog`](crate::notification::NotificationLog) of its own,
+    /// which shows nothing; pass an `Arc` of one and keep a clone to read
+    /// what was sent.
+    pub fn with_notifications(
+        self,
+        notifications: impl crate::notification::NotificationBackend + 'static,
+    ) -> Self {
+        self.inbox
+            .set_notifications(std::sync::Arc::new(notifications));
+        self
+    }
+
     /// Answer open, save and message dialogs with `dialogs`. The driver
     /// starts with [`NullDialogBackend`](crate::dialog::NullDialogBackend),
     /// which answers as if the user cancelled.
@@ -1219,7 +1232,8 @@ impl<M: Model + 'static> HeadlessDriver<M> {
             | Command::ReadClipboard(_)
             | Command::OpenFile { .. }
             | Command::SaveFile { .. }
-            | Command::ShowMessage { .. } => unreachable!("carried out by the inbox above"),
+            | Command::ShowMessage { .. }
+            | Command::Notify(_) => unreachable!("carried out by the inbox above"),
         }
     }
 }

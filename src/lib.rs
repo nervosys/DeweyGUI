@@ -78,6 +78,7 @@
 //! | `overlay`   | Modal/dialog overlay stack                       |
 //! | `clipboard` | Copy and paste, per platform                     |
 //! | `dialog`    | Open, save and message dialogs                   |
+//! | `notification` | System notifications, per platform            |
 //! | `theme`     | Token-based theming with dark/light presets       |
 //! | `util`      | Fuzzy matching, undo/redo, state persistence     |
 
@@ -102,6 +103,7 @@ pub mod i18n;
 pub mod layout;
 pub mod memory;
 pub mod mobile;
+pub mod notification;
 pub mod ontology;
 pub mod overlay;
 pub mod paint;

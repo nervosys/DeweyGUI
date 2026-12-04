@@ -257,3 +257,79 @@ fn the_window_keeps_drawing_while_a_dialog_is_open() {
     );
     assert_eq!(shell.model().pasted, vec![Some("from the app".to_string())]);
 }
+
+// ── Notifications ───────────────────────────────────────────────────────────
+
+mod notifications {
+    use super::{Duration, Instant, egui, input};
+    use dewey::agent::driver::HeadlessDriver;
+    use dewey::backend::mobile::MobileShell;
+    use dewey::notification::{Notification, NotificationLog};
+    use dewey::prelude::*;
+    use std::sync::Arc;
+
+    struct Reminder;
+
+    impl Model for Reminder {
+        type Msg = ();
+        fn update(&mut self, _: ()) -> Command<()> {
+            Command::notify(Notification::new("Reminder").body("Water the plants"))
+        }
+        fn view(&self, frame: &mut Frame<'_>) {
+            Button::new("Remind")
+                .action("remind", ())
+                .render(frame.area, frame);
+        }
+    }
+
+    fn sent_within(log: &NotificationLog, deadline: Duration) -> Vec<Notification> {
+        let until = Instant::now() + deadline;
+        while log.sent().is_empty() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        log.sent()
+    }
+
+    #[test]
+    fn the_driver_keeps_what_was_sent_and_shows_nothing() {
+        let log = Arc::new(NotificationLog::new());
+        let mut d =
+            HeadlessDriver::new(Reminder, 200.0, 100.0).with_notifications(Arc::clone(&log));
+        d.process_request(&dewey::agent::protocol::AgentRequest::ExecuteAction {
+            agent_id: "remind".into(),
+            action: "click".into(),
+            params: serde_json::Value::Null,
+        });
+        assert!(d.wait_for_tasks(Duration::from_secs(5)));
+        assert_eq!(
+            log.sent(),
+            vec![Notification::new("Reminder").body("Water the plants")]
+        );
+    }
+
+    #[test]
+    fn the_window_s_host_sends_it_too() {
+        let log = Arc::new(NotificationLog::new());
+        let program = Program::new(Reminder)
+            .with_options(ProgramOptions {
+                tick_rate: None,
+                width: 400.0,
+                height: 300.0,
+                ..ProgramOptions::default()
+            })
+            .with_notifications(Arc::clone(&log));
+        let ctx = egui::Context::default();
+        let mut shell = MobileShell::new(program, &ctx);
+        let mut clock = Duration::ZERO;
+        shell.run(&ctx, input(), clock);
+        let at = Position::new(50.0, 50.0);
+        shell.touch(1, dewey::mobile::TouchPhase::Start, at, clock);
+        clock += Duration::from_millis(16);
+        shell.touch(1, dewey::mobile::TouchPhase::End, at, clock);
+        shell.run(&ctx, input(), clock);
+        assert_eq!(
+            sent_within(&log, Duration::from_secs(5)),
+            vec![Notification::new("Reminder").body("Water the plants")]
+        );
+    }
+}

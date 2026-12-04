@@ -52,6 +52,11 @@ mobile = ["egui-backend", "dep:egui-winit", "dep:egui-wgpu", "dep:winit", "dep:p
 # a portal backend, and zenity for message boxes, at runtime). Off by default,
 # like the tray. Without it `Command::OpenFile` and friends answer "cancelled".
 dialogs = ["dep:rfd", "dep:pollster"]
+# System notifications on the desktop over `notify-rust`: a toast on Windows,
+# Notification Center on macOS, the freedesktop service on Linux (over zbus,
+# no C library). Off by default. Android needs none of it; it posts through
+# `NotificationManager` whenever the `mobile` feature runs there.
+notifications = ["dep:notify-rust"]
 
 [[example]]
 name = "hello"
@@ -162,6 +167,8 @@ harness = false
 [target.'cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))'.dependencies]
 arboard = { version = "3", optional = true, default-features = false }
 rfd = { version = "0.17", optional = true }
+# 4.15: later releases need Rust 1.89, past this crate's 1.85.
+notify-rust = { version = "~4.15", optional = true }
 
 # On Linux, winit needs to be told which display server to talk to. `eframe`
 # is pulled in with `default-features = false` to keep glow and the default

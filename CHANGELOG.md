@@ -42,6 +42,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   machine's. `Program::with_clipboard` (and agpu's and the driver's) sets
   another; `clipboard::{ClipboardBackend, MemoryClipboard, NoClipboard,
   SystemClipboard}`. Text only. No clipboard on iOS yet.
+- **Notifications.** `Command::notify(Notification::new(title).body(..))`
+  shows a system notification from a task thread. With the new
+  `notifications` feature the desktop posts through `notify-rust` 4.15 (later
+  releases need Rust 1.89): a toast on Windows, Notification Center on macOS,
+  the freedesktop service over zbus on Linux. Android posts through
+  `NotificationManager` whenever the `mobile` host runs there, on one
+  channel, and asks for `POST_NOTIFICATIONS` the first time it is missing;
+  a tap brings the running application forward. The headless driver keeps a
+  `NotificationLog` instead of showing anything. `Program::with_notifications`
+  (and agpu's and the driver's) sets another backend. A tap does not reach
+  `update` yet.
+- `scripts/mobile.py` reads `permissions = [...]` from the package's
+  `[package.metadata.dewey.mobile]` into the manifest; short names mean
+  `android.permission.*`. The notes example declares `POST_NOTIFICATIONS`
+  and has Copy, Paste and Remind buttons.
 - **Dialogs that open.** `Command::open_file`, `save_file` and `message_box`
   show a dialog on a task thread and deliver the answer as a message; the
   window keeps drawing meanwhile. The new `dialogs` feature adds

@@ -59,6 +59,7 @@ that enables AI agents to discover, inspect, and control GUI applications.
 | `plugin`    | `src/plugin.rs`    | Plugin trait, PluginRegistry, PluginContext                                                 |
 | `dialog`    | `src/dialog.rs`    | Open, save and message dialogs: `DialogBackend`, and `rfd` behind `dialogs`                 |
 | `clipboard` | `src/clipboard.rs` | Copy and paste: `ClipboardBackend`, the system, in-memory and Android clipboards            |
+| `notification` | `src/notification.rs` | System notifications: `NotificationBackend`, `notify-rust` behind `notifications`, a log for tests |
 | `gpu`       | `src/gpu.rs`       | GPU-accelerated canvas, RenderBatch, quad merging                                           |
 | `memory`    | `src/memory.rs`    | Arena allocator, VecPool, InlineString                                                      |
 | `profiling` | `src/profiling.rs` | Profiler, FrameProfile, FPS tracking                                                        |

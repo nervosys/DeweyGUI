@@ -64,6 +64,10 @@ if [ "${1:-}" = "--all" ]; then
     run cargo clippy --features dialogs --all-targets -- -D warnings
     run cargo test --features dialogs
 
+    # Desktop notifications. Nothing here shows one.
+    run cargo clippy --features notifications --all-targets -- -D warnings
+    run cargo test --features notifications
+
     # The phone backend: its headless half here, the device half compiled for
     # Android when cargo-ndk is installed and for iOS when the target is.
     run cargo clippy --features mobile --all-targets -- -D warnings

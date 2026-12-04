@@ -225,18 +225,39 @@ feature by feature:
 | System tray | Yes (`system-tray`) | Yes |
 | Multiple windows | **No** (`WindowManager` keeps records, opens nothing) | Yes |
 | File and message dialogs | Desktop only (`dialogs` feature); **none on phones** — the Android picker answers through an activity result a native activity cannot receive yet | Plugin |
-| Clipboard | Desktop and Android (text); **none on iOS** | Plugin |
-| Notifications | **No** | Plugin |
+| Clipboard | Desktop and Android (text; Android exercised on the emulator); **none on iOS** | Plugin |
+| Notifications | Desktop (`notifications` feature) and Android, which asks for `POST_NOTIFICATIONS` on first use; a tap opens the application; **none on iOS**, and a tap does not reach `update` | Plugin |
 | Deep links / URL schemes | **No** | Plugin |
 | Biometric prompt (Android `BiometricPrompt`) | **No** | Plugin |
 | JNI access for other crates | `ndk_context` is initialised (JavaVM, Application); `MobileOptions::android_app` is public | Plugin API |
 | Background work posting to the UI | Yes: `Command::Task`/`Stream` run on threads, `Program::sender` for long-lived workers | Async commands, events |
 | iOS safe area | **No** (winit 0.30 cannot ask); set `MobileOptions::insets` | Yes |
-| Permissions beyond INTERNET | **No** manifest support | Capabilities system |
+| Permissions beyond INTERNET | Declared through `permissions = [...]` for `scripts/mobile.py`; only `POST_NOTIFICATIONS` is asked for at runtime, by the notification backend. **No general runtime request** | Capabilities system |
 
 So Dewey is not yet a complete Tauri 2 replacement. It covers what a phone
 application's *interface* needs, on Android today. The bolded rows are what
 remains for the rest: packaging (AAB, IPA, desktop installers, signing for
-stores), the platform services Tauri ships as plugins (notifications, deep
-links, an updater, dialogs on phones, the iOS clipboard), real multiple
-windows, and an iOS run on real hardware.
+stores), the platform services Tauri ships as plugins (deep links, an
+updater, dialogs on phones, the iOS clipboard and notifications), real
+multiple windows, and an iOS run on real hardware.
+
+### Notifications on Android
+
+`Command::notify` posts through `NotificationManager` on one channel,
+"Notifications". From Android 13 the application needs `POST_NOTIFICATIONS`:
+declare it in the package's metadata,
+
+```toml
+[package.metadata.dewey.mobile]
+permissions = ["POST_NOTIFICATIONS"]
+```
+
+and the first notification sent without it asks the user, and is dropped —
+the answer comes back through an activity callback a native activity cannot
+receive. Once allowed, notifications post. A tap brings the running
+application forward as it was. All of this was exercised on the emulator
+(API 36): the request dialog, the notification in the shade, and a tap from
+the home screen returning to the same process with the same note open. The
+first version of that tap started a second activity, which android-activity
+cannot host, and the application restarted and lost its screen; the intent
+now brings the existing task forward.

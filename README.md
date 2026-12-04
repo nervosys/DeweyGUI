@@ -58,6 +58,10 @@
 - **Clipboard** — `Command::copy_text` and `Command::read_clipboard`: the
   system clipboard on the desktop, `ClipboardManager` on Android, a clipboard
   of its own in the headless driver. Text only; none on iOS yet
+- **Notifications** — `Command::notify`: toasts, Notification Center and the
+  freedesktop service behind the `notifications` feature, `NotificationManager`
+  on Android (asking for the permission when it is needed), a log in the
+  headless driver. A tap opens the application; it does not reach `update`
 - **Multi-Window** — `WindowManager` tracks windows in memory. It does not
   create or raise real ones; use the window commands above for that
 - **Drag & Drop** — Files dropped on the window arrive as `Event::FileDrop` on

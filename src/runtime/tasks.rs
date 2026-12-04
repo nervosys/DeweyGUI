@@ -24,6 +24,7 @@ use super::Command;
 use super::services::{Dialogs, Services};
 use crate::clipboard::{ClipboardBackend, NoClipboard};
 use crate::dialog::NullDialogBackend;
+use crate::notification::{NoNotifications, NotificationBackend};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -50,6 +51,8 @@ pub(crate) struct Inbox<Msg> {
     clipboard: Mutex<Option<Arc<dyn ClipboardBackend>>>,
     /// Who answers `OpenFile`, `SaveFile` and `ShowMessage`. Likewise.
     dialogs: Mutex<Option<Dialogs>>,
+    /// Who shows `Notify`. Likewise.
+    notifications: Mutex<Option<Arc<dyn NotificationBackend>>>,
 }
 
 impl<Msg: Send + 'static> Inbox<Msg> {
@@ -62,6 +65,7 @@ impl<Msg: Send + 'static> Inbox<Msg> {
             waker: Mutex::new(None),
             clipboard: Mutex::new(None),
             dialogs: Mutex::new(None),
+            notifications: Mutex::new(None),
         })
     }
 
@@ -75,6 +79,11 @@ impl<Msg: Send + 'static> Inbox<Msg> {
         *self.dialogs.lock().unwrap_or_else(|e| e.into_inner()) = Some(dialogs);
     }
 
+    /// Show notifications here, whatever the host would have picked.
+    pub(crate) fn set_notifications(&self, notifications: Arc<dyn NotificationBackend>) {
+        *self.notifications.lock().unwrap_or_else(|e| e.into_inner()) = Some(notifications);
+    }
+
     /// The host's backends, for each service the application has not set.
     pub(crate) fn provide(&self, services: Services) {
         self.clipboard
@@ -85,6 +94,17 @@ impl<Msg: Send + 'static> Inbox<Msg> {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get_or_insert(services.dialogs);
+        self.notifications
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_or_insert(services.notifications);
+    }
+
+    fn notifications(&self) -> Arc<dyn NotificationBackend> {
+        let notifications = self.notifications.lock().unwrap_or_else(|e| e.into_inner());
+        notifications
+            .clone()
+            .unwrap_or_else(|| Arc::new(NoNotifications))
     }
 
     fn clipboard(&self) -> Arc<dyn ClipboardBackend> {
@@ -210,7 +230,8 @@ impl<Msg: Send + 'static> Inbox<Msg> {
         }
     }
 
-    /// Start a task, clipboard or dialog command and return `None`, or hand
+    /// Start a task, clipboard, dialog or notification command and return
+    /// `None`, or hand
     /// any other command back for the host to carry out.
     ///
     /// Every host calls this first in its `process_command`, so these
@@ -316,6 +337,14 @@ impl<Msg: Send + 'static> Inbox<Msg> {
             Command::ShowMessage { message, on_close } => {
                 let dialogs = self.dialogs();
                 self.deliver(move || on_close(dialogs.message_box(&message)));
+                None
+            }
+            Command::Notify(notification) => {
+                // Nothing comes back: a notification is shown and forgotten.
+                let notifications = self.notifications();
+                self.spawn(move || {
+                    notifications.notify(&notification);
+                });
                 None
             }
             other => Some(other),

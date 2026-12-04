@@ -24,15 +24,21 @@ over TCP, and `scripts/mobile.py` to build an APK without Gradle.
   default backend a wheel turn reported (0, 0) and two scrolls in one frame
   moved once. `backend_parity` now checks the first two.
 - **Not a complete Tauri 2 replacement yet.** No AAB or IPA, no desktop
-  installers or updater, no notifications or deep links, no dialogs on
-  phones or clipboard on iOS, and no real multiple windows. docs/mobile.md
-  has the table.
+  installers or updater, no deep links, no dialogs on phones, nothing of
+  this on iOS, and no real multiple windows. docs/mobile.md has the table.
 - **Clipboard and dialogs** (branch `platform-services`, on top of
   `background-tasks`): commands carried out by the shared inbox, so every
   host agrees. Neither the real desktop clipboard nor a native dialog has
   been exercised by hand yet — the sandbox this was written in reaches
-  neither, PowerShell's own `Get-Clipboard` included — and the Android
-  clipboard has only been compiled. Check those first.
+  neither, PowerShell's own `Get-Clipboard` included. Check those first.
+  The Android clipboard has since been exercised on the emulator (branch
+  `notifications`): Copy, then Paste, round-trips through
+  `ClipboardManager`.
+- **Notifications** (branch `notifications`, on top of `agent-auth`):
+  `Command::notify`; desktop behind the `notifications` feature (not yet
+  seen by hand, for the same sandbox reason), Android over JNI, verified on
+  the emulator end to end — see docs/mobile.md. The mobile example has Copy,
+  Paste and Remind buttons that exercise both.
 - **Tasks run off the UI thread now** (branch `background-tasks`, on top of
   `mobile-backend`). They never did, on any host, whatever the docs said.
   `Command::Stream` and `Program::sender` are new; `HeadlessDriver` delivers

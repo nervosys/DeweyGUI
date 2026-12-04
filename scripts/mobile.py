@@ -20,6 +20,7 @@ another. It needs a library with `crate-type = ["cdylib", "rlib"]` that calls
     label = "Notes"
     min_sdk = 26            # optional
     target_sdk = 36         # optional
+    permissions = ["POST_NOTIFICATIONS"]   # optional; android.permission.*
 
 Android needs the SDK (platform-tools, build-tools, a platform) and the NDK,
 found from ANDROID_HOME / ANDROID_NDK_HOME or the usual install locations, and
@@ -220,6 +221,13 @@ def crate_info(manifest: Path) -> dict:
         "bin": bins[0] if bins else None,
         "app_id": mobile.get("app_id", "ai.nervosys.dewey." + package["name"].replace("-", "_")),
         "label": mobile.get("label", package["name"]),
+        # Short names (`POST_NOTIFICATIONS`) mean android.permission.*; a
+        # dotted name is taken as written. A runtime permission still has to
+        # be granted by the user: the manifest only makes asking possible.
+        "uses_permissions": [
+            p if "." in p else "android.permission." + p
+            for p in mobile.get("permissions", [])
+        ],
         "min_sdk": int(mobile.get("min_sdk", 26)),
         # Pinned rather than "the newest platform installed": a preview SDK
         # changes behaviour (predictive back did), and the target is a promise
@@ -315,9 +323,12 @@ def android_build(args) -> tuple[Path, dict, Sdk]:
         if not so.exists():
             fail(f"cargo-ndk did not produce {so}")
 
-    permissions = ""
-    if args.agent:
-        permissions = '    <uses-permission android:name="android.permission.INTERNET" />\n'
+    wanted = list(info["uses_permissions"])
+    if args.agent and "android.permission.INTERNET" not in wanted:
+        wanted.append("android.permission.INTERNET")
+    permissions = "".join(
+        f'    <uses-permission android:name="{p}" />\n' for p in wanted
+    )
     (out / "AndroidManifest.xml").write_text(
         MANIFEST.format(permissions=permissions, **info), encoding="utf-8"
     )
