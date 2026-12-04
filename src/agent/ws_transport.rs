@@ -44,6 +44,7 @@ const MAX_MESSAGE_BYTES: usize = 1_048_576;
 pub struct WsTransport<M: Model + 'static> {
     driver: HeadlessDriver<M>,
     bind_addr: String,
+    auth: Option<super::AgentAuth>,
 }
 
 impl<M: Model + 'static> WsTransport<M> {
@@ -61,7 +62,48 @@ impl<M: Model + 'static> WsTransport<M> {
         Self {
             driver: HeadlessDriver::new(model, width, height),
             bind_addr: bind_addr.into(),
+            auth: None,
         }
+    }
+
+    /// Require `auth` before serving: the first text message must be
+    /// `{"auth":"<token>"}`, sent within [`AUTH_TIMEOUT`]; anything else is
+    /// answered `{"auth":"denied"}` and the connection closed before any
+    /// request reaches the model. See [`super::auth`].
+    ///
+    /// [`AUTH_TIMEOUT`]: super::auth::AUTH_TIMEOUT
+    #[must_use]
+    pub fn with_auth(mut self, auth: super::AgentAuth) -> Self {
+        self.auth = Some(auth);
+        self
+    }
+
+    /// Read the first message and answer it. Whether the agent may go on.
+    fn authenticate(
+        websocket: &mut tungstenite::WebSocket<std::net::TcpStream>,
+        auth: &super::AgentAuth,
+    ) -> bool {
+        let admitted = loop {
+            match websocket.read() {
+                Ok(Message::Text(text)) => {
+                    break text.len() <= MAX_MESSAGE_BYTES && auth.admits(&text);
+                }
+                Ok(Message::Ping(data)) => {
+                    let _ = websocket.write(Message::Pong(data));
+                }
+                // A close, a binary frame, an error, or silence past the
+                // deadline.
+                _ => break false,
+            }
+        };
+        let answer = if admitted {
+            super::auth::AUTH_OK
+        } else {
+            super::auth::AUTH_DENIED
+        };
+        let _ = websocket.write(Message::Text(answer.into()));
+        let _ = websocket.flush();
+        admitted && websocket.get_ref().set_read_timeout(None).is_ok()
     }
 
     /// Run the WebSocket server, accepting one connection and processing messages.
@@ -71,12 +113,38 @@ impl<M: Model + 'static> WsTransport<M> {
         let listener = TcpListener::bind(&self.bind_addr)?;
         log::info!("WsTransport listening on {}", self.bind_addr);
 
-        // Accept one connection
-        let (stream, peer) = listener.accept()?;
-        log::info!("WsTransport accepted connection from {peer}");
-
-        let mut websocket = accept(stream)
-            .map_err(|e| io::Error::new(io::ErrorKind::ConnectionAborted, e.to_string()))?;
+        // Serve one agent. With a token, a connection that fails the
+        // handshake is closed and the next is awaited: otherwise whoever
+        // connected first, token or not, would end the transport.
+        let mut websocket = loop {
+            let (stream, peer) = listener.accept()?;
+            log::info!("WsTransport accepted connection from {peer}");
+            if self.auth.is_some() {
+                // The WebSocket handshake and the token both count against it.
+                stream.set_read_timeout(Some(super::auth::AUTH_TIMEOUT))?;
+            }
+            let mut websocket = match accept(stream) {
+                Ok(websocket) => websocket,
+                Err(e) if self.auth.is_some() => {
+                    log::warn!("WsTransport dropped {peer} during the handshake: {e}");
+                    continue;
+                }
+                Err(e) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::ConnectionAborted,
+                        e.to_string(),
+                    ));
+                }
+            };
+            match &self.auth {
+                Some(auth) if !Self::authenticate(&mut websocket, auth) => {
+                    log::warn!("WsTransport refused {peer}: it did not authenticate");
+                    let _ = websocket.close(None);
+                    let _ = websocket.flush();
+                }
+                _ => break websocket,
+            }
+        };
 
         // The rate limit, the oversize guard, the parse, the dispatch and
         // the events all live in `Protocol`, which the stdio transport uses

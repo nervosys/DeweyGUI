@@ -8,6 +8,50 @@ what is knowingly still broken, and what the money bought.
 
 ---
 
+## Since then: phones (3 December 2026, not yet committed)
+
+The `mobile` feature: Android and iOS hosts over winit and egui-wgpu,
+`Model::handle_mobile`, touch, the safe area, the keyboard, the agent protocol
+over TCP, and `scripts/mobile.py` to build an APK without Gradle.
+[docs/mobile.md](docs/mobile.md) has what was run and how.
+
+- **Android** runs on an API 36 emulator, every behaviour checked by screenshot
+  and by the agent's tree. Not run on a physical phone yet.
+- **iOS** compiles and has never run. Treat every iOS claim as unverified until
+  someone with a Mac runs `examples/mobile`.
+- **Desktop defects it exposed**, fixed in every host: a right-click pressed
+  buttons, a scroll over a list's rows never reached the list, and in the
+  default backend a wheel turn reported (0, 0) and two scrolls in one frame
+  moved once. `backend_parity` now checks the first two.
+- **Not a complete Tauri 2 replacement yet.** No AAB or IPA, no desktop
+  installers or updater, no deep links, no dialogs on phones, nothing of
+  this on iOS, and no real multiple windows. docs/mobile.md has the table.
+- **Clipboard and dialogs** (branch `platform-services`, on top of
+  `background-tasks`): commands carried out by the shared inbox, so every
+  host agrees. Neither the real desktop clipboard nor a native dialog has
+  been exercised by hand yet — the sandbox this was written in reaches
+  neither, PowerShell's own `Get-Clipboard` included. Check those first.
+  The Android clipboard has since been exercised on the emulator (branch
+  `notifications`): Copy, then Paste, round-trips through
+  `ClipboardManager`.
+- **Notifications** (branch `notifications`, on top of `agent-auth`):
+  `Command::notify`; desktop behind the `notifications` feature (not yet
+  seen by hand, for the same sandbox reason), Android over JNI, verified on
+  the emulator end to end — see docs/mobile.md. The mobile example has Copy,
+  Paste and Remind buttons that exercise both.
+- **Tasks run off the UI thread now** (branch `background-tasks`, on top of
+  `mobile-backend`). They never did, on any host, whatever the docs said.
+  `Command::Stream` and `Program::sender` are new; `HeadlessDriver` delivers
+  posted messages before each request and `wait_for_tasks` waits for them.
+- IronChat (`../../communication/IronChat`) is pinned to `background-tasks`
+  (b971912) and calls `Program::with_agent_tcp`; rename it only with notice.
+  It runs its own token proxy in front of Dewey's port because Dewey had no
+  auth hook. `Program::with_agent_auth` (branch `agent-auth`) speaks the same
+  `{"auth":"<token>"}` handshake, so once that lands IronChat can drop the
+  proxy and the unauthenticated inner port behind it.
+
+---
+
 ## The two patterns
 
 Nearly every defect in this range was one of two shapes.
@@ -118,7 +162,8 @@ These are honest `[~]` entries, not oversights:
 - **agpu’s own profiler** is off unless `with_profiling(true)` and read by
   nothing: that backend answers no agent requests, so `get_performance`
   cannot reach it. The other two hosts are wired and read
-- **tray and native dialogs** — types only, no platform backend
+- **the tray** — a real backend the runtime does not poll; the application
+  does
 - **multi-window** — in-memory bookkeeping that opens no windows
 - **the eframe pin** cannot move: wgpu-hal 30 needs `windows 0.62`, agpu pins
   wgpu 24 which needs `windows 0.58`

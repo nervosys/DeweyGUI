@@ -39,7 +39,10 @@
 
 ### Platform Integration
 
-- **Cross-Platform** — Windows, macOS, Linux, and Web (wasm32)
+- **Cross-Platform** — Windows, macOS, Linux, Web (wasm32), and Android behind
+  the `mobile` feature: touch, Back, the keyboard, the safe area and the
+  lifecycle, verified on an emulator. iOS compiles and has never been run. See
+  [docs/mobile.md](docs/mobile.md)
 - **Window control** — `Command::SetWindowVisible`, `FocusWindow`, `MinimiseWindow`,
   `SetWindowPosition`, `SetWindowSize`, `SetAlwaysOnTop`, `SetFullscreen`,
   `SetWindowTitle`, honoured by both backends
@@ -48,8 +51,17 @@
   adds `PlatformTray`, a working backend for Windows, macOS and Linux over the
   `tray-icon` crate. The runtime still neither creates nor polls one: the
   application owns the backend and calls `poll_event` from its own `update`
-- **Native File Dialogs** — *types only.* `DialogBackend` is a trait to
-  implement; no platform backend ships
+- **Native File Dialogs** — `Command::open_file`, `save_file` and
+  `message_box`, answered as a message while the window keeps drawing. The
+  system dialogs on Windows and macOS and the XDG portal on Linux, behind the
+  `dialogs` feature; cancelled where there is no backend (headless, phones)
+- **Clipboard** — `Command::copy_text` and `Command::read_clipboard`: the
+  system clipboard on the desktop, `ClipboardManager` on Android, a clipboard
+  of its own in the headless driver. Text only; none on iOS yet
+- **Notifications** — `Command::notify`: toasts, Notification Center and the
+  freedesktop service behind the `notifications` feature, `NotificationManager`
+  on Android (asking for the permission when it is needed), a log in the
+  headless driver. A tap opens the application; it does not reach `update`
 - **Multi-Window** — `WindowManager` tracks windows in memory. It does not
   create or raise real ones; use the window commands above for that
 - **Drag & Drop** — Files dropped on the window arrive as `Event::FileDrop` on
@@ -249,14 +261,14 @@ protocol does not have fails the build.
 | **i18n / Localization** | ✅ Built-in (I18n)            | ❌                 | ❌                 | ✅                      | ✅ gettext        | ✅ Qt Linguist                 | ✅ intl                   | ✅ i18next        | ✅ i18next            | ❌                        |
 | **Multi-Window**        | ⚠️ Bookkeeping only           | ✅ Viewports       | ❌                 | ✅                      | ✅                | ✅                             | ✅                        | ✅                | ✅                    | ✅                        |
 | **System Tray**         | ✅ `system-tray` feature      | ❌                 | ❌                 | ❌                      | ✅                | ✅                             | ❌ (plugin)               | ✅                | ✅                    | ❌                        |
-| **Native Dialogs**      | ⚠️ Trait, no backend          | ❌ (rfd crate)     | ❌                 | ❌                      | ✅                | ✅                             | ❌ (plugin)               | ✅                | ✅                    | ✅                        |
+| **Native Dialogs**      | ✅ `dialogs` feature, desktop | ❌ (rfd crate)     | ❌                 | ❌                      | ✅                | ✅                             | ❌ (plugin)               | ✅                | ✅                    | ✅                        |
 | **Drag & Drop**         | ✅ Typed payloads             | ✅ Basic           | ❌                 | ❌                      | ✅                | ✅                             | ✅                        | ✅                | ✅                    | ✅                        |
 | **GPU Render Batching** | ✅ Automatic quad merging     | ✅                 | ✅                 | ✅                      | ✅                | ✅                             | ✅                        | ✅                | N/A                  | ✅                        |
 | **Built-in Profiler**   | ✅ Per-frame + FPS + history  | ❌                 | ❌                 | ❌                      | ❌                | ❌                             | ✅ DevTools               | ✅ DevTools       | ❌                    | ❌                        |
 | **Memory Optimization** | ✅ Arena + VecPool            | ❌                 | ❌                 | ❌                      | ❌                | ❌                             | ❌                        | ❌                | ❌                    | ❌                        |
 | **Software Rasterizer** | ✅ ImagePainter               | ❌                 | ❌                 | ✅                      | ❌                | ✅                             | ❌                        | ❌                | ❌                    | ✅                        |
 | **State Persistence**   | ✅ JSON serde                 | ❌ Manual          | ❌ Manual          | ❌                      | ❌                | ✅ QSettings                   | ✅ SharedPrefs            | ✅ localStorage   | ✅ Various            | ✅                        |
-| **Cross-Platform**      | Win/Mac/Linux/Web            | Win/Mac/Linux/Web | Win/Mac/Linux/Web | Win/Mac/Linux/Embedded | Win/Mac/Linux    | Win/Mac/Linux/Mobile/Embedded | Win/Mac/Linux/Web/Mobile | Win/Mac/Linux    | Win/Mac/Linux/Mobile | Win/Mac/Linux/Web/Mobile |
+| **Cross-Platform**      | Win/Mac/Linux/Web/Android    | Win/Mac/Linux/Web | Win/Mac/Linux/Web | Win/Mac/Linux/Embedded | Win/Mac/Linux    | Win/Mac/Linux/Mobile/Embedded | Win/Mac/Linux/Web/Mobile | Win/Mac/Linux    | Win/Mac/Linux/Mobile | Win/Mac/Linux/Web/Mobile |
 | **Binary Size**         | ~3 MB                        | ~2 MB             | ~5 MB             | ~2 MB                  | ~20 MB (runtime) | ~30 MB (runtime)              | ~10 MB                   | ~150 MB          | ~5 MB                | ~15 MB                   |
 | **Memory Usage**        | Very Low                     | Low               | Low               | Low                    | Medium           | High                          | Medium                   | Very High        | Medium               | Medium                   |
 | **Backend-Agnostic**    | ✅ Painter trait (6 backends) | ❌                 | ❌                 | ✅                      | ❌                | ✅                             | ❌                        | ❌                | ❌                    | ✅                        |
@@ -507,8 +519,9 @@ format is unchanged throughout.
 8. **Plugin-extensible** — `Plugin` trait with full lifecycle hooks and `PluginRegistry` for modular architecture
 9. **i18n-ready** — Built-in `I18n` framework with locale fallback chains and message catalogs — no third-party crate required
 10. **Window control from the model** — show, hide, focus, move, resize and
-    retitle the window by returning a `Command`, on both backends. Tray and
-    native dialogs are traits to implement against, not implementations
+    retitle the window by returning a `Command`, on both backends — and copy,
+    paste and ask for a file the same way. The tray is still a backend the
+    application polls itself
 
 \* Electron/Tauri support agent interaction only through fragile accessibility trees or DOM scraping.
 
