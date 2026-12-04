@@ -233,11 +233,15 @@ pub fn serve(
 /// application stops.
 ///
 /// It is for hosts with no stdin to write to — a phone, where `adb forward`
-/// carries a port from the development machine to the device. Anything that
-/// can reach the address can operate the application; see
+/// carries a port from the development machine to the device. With `auth`,
+/// each connection must open with the handshake [`super::auth`] describes,
+/// and one that does not is closed before any request reaches the
+/// application. Without it, anything that can reach the address can operate
+/// the application; see
 /// [`Program::with_agent_tcp`](crate::runtime::Program::with_agent_tcp).
 pub fn serve_tcp(
     addr: &str,
+    auth: Option<super::AgentAuth>,
     jobs: std::sync::mpsc::Sender<AgentJob>,
     wake: std::sync::Arc<dyn Fn() + Send + Sync>,
 ) -> io::Result<std::net::SocketAddr> {
@@ -254,14 +258,29 @@ pub fn serve_tcp(
             };
             let jobs = jobs.clone();
             let wake = wake.clone();
+            let auth = auth.clone();
             std::thread::spawn(move || {
-                let reader = match stream.try_clone() {
+                let mut reader = match stream.try_clone() {
                     Ok(reader) => io::BufReader::new(reader),
                     Err(e) => {
                         log::debug!("agent connection unusable: {e}");
                         return;
                     }
                 };
+                if let Some(auth) = &auth {
+                    match authenticate(auth, &stream, &mut reader) {
+                        Ok(true) => {}
+                        Ok(false) => {
+                            log::warn!("refused an agent connection that did not authenticate");
+                            let _ = stream.shutdown(std::net::Shutdown::Both);
+                            return;
+                        }
+                        Err(e) => {
+                            log::debug!("agent connection ended during the handshake: {e}");
+                            return;
+                        }
+                    }
+                }
                 let mut sink = ChannelSink::new(jobs, Box::new(move || wake()));
                 if let Err(e) = serve(&mut sink, reader, stream) {
                     log::debug!("agent connection ended: {e}");
@@ -270,6 +289,48 @@ pub fn serve_tcp(
         }
     });
     Ok(bound)
+}
+
+/// Read the handshake from a new connection within [`super::auth::AUTH_TIMEOUT`]
+/// and answer it. Returns whether the agent may go on; on `false` the denial
+/// has been sent and the caller closes the connection.
+///
+/// The deadline is set on the reader's own handle: it is a `try_clone` of the
+/// stream, and on Windows a duplicated socket does not share the original's
+/// read timeout, so a deadline set on `stream` let a silent agent hold its
+/// connection open for ever.
+fn authenticate(
+    auth: &super::AgentAuth,
+    stream: &std::net::TcpStream,
+    reader: &mut io::BufReader<std::net::TcpStream>,
+) -> io::Result<bool> {
+    let mut writer = stream;
+    reader
+        .get_ref()
+        .set_read_timeout(Some(super::auth::AUTH_TIMEOUT))?;
+    let admitted = match super::read_capped_line(reader, MAX_LINE_BYTES) {
+        Ok(Some((line, false))) => auth.admits(&String::from_utf8_lossy(&line)),
+        // Too long, closed, or silent past the deadline.
+        Ok(_) => false,
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+            ) =>
+        {
+            false
+        }
+        Err(e) => return Err(e),
+    };
+    if !admitted {
+        let _ = writeln!(writer, "{}", super::auth::AUTH_DENIED);
+        let _ = writer.flush();
+        return Ok(false);
+    }
+    reader.get_ref().set_read_timeout(None)?;
+    writeln!(writer, "{}", super::auth::AUTH_OK)?;
+    writer.flush()?;
+    Ok(true)
 }
 
 /// One request waiting for the frame loop to answer it.

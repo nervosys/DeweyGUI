@@ -125,7 +125,10 @@ python scripts/mobile.py android run --agent     # adds INTERNET, runs adb forwa
 ```
 
 An agent on the development machine then speaks the ordinary protocol to
-`127.0.0.1:7878`. It can also press Back and send the application away:
+`127.0.0.1:7878`. So can every other application on the device, which is why
+`--agent` is for development builds. Add `.with_agent_auth(AgentAuth::generate()?)`
+and hand the token to the agent to keep them out; see
+[agent-protocol.md](agent-protocol.md#authentication). It can also press Back and send the application away:
 
 ```json
 {"id": "1", "request": {"type": "inject_event", "event": {"kind": "mobile", "event": "back"}}}

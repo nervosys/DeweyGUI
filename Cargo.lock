@@ -1100,6 +1100,7 @@ dependencies = [
  "egui-wgpu",
  "egui-winit",
  "env_logger",
+ "getrandom 0.3.4",
  "gtk",
  "jni",
  "libc",

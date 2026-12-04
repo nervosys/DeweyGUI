@@ -37,8 +37,12 @@ over TCP, and `scripts/mobile.py` to build an APK without Gradle.
   `mobile-backend`). They never did, on any host, whatever the docs said.
   `Command::Stream` and `Program::sender` are new; `HeadlessDriver` delivers
   posted messages before each request and `wait_for_tasks` waits for them.
-- IronChat (`../../communication/IronChat`) builds against this working tree
-  and already calls `Program::with_agent_tcp`; rename it only with notice.
+- IronChat (`../../communication/IronChat`) is pinned to `background-tasks`
+  (b971912) and calls `Program::with_agent_tcp`; rename it only with notice.
+  It runs its own token proxy in front of Dewey's port because Dewey had no
+  auth hook. `Program::with_agent_auth` (branch `agent-auth`) speaks the same
+  `{"auth":"<token>"}` handshake, so once that lands IronChat can drop the
+  proxy and the unauthenticated inner port behind it.
 
 ---
 

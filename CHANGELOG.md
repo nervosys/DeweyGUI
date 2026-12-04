@@ -76,8 +76,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     per frame, long enough for Android to drop typed keys as stale.
     `WGPU_BACKEND` overrides the choice.
 - `Program::with_agent_tcp(addr)`: the agent protocol over TCP while the window
-  is open, which is how an agent reaches a phone (`adb forward`). Anything that
-  can reach the port can operate the application.
+  is open, which is how an agent reaches a phone (`adb forward`). Without
+  `with_agent_auth`, anything that can reach the port can operate the
+  application, and the listener logs a warning saying so.
+- **A token for the network transports.** `Program::with_agent_auth` and
+  `WsTransport::with_auth` take an `agent::AgentAuth`. The first line on a
+  connection must then be `{"auth":"<token>"}` within 5 seconds, compared in
+  constant time; anything else is answered `{"auth":"denied"}` and closed
+  before a request reaches the model. `AgentAuth::generate` makes a 256-bit
+  token from the OS (`getrandom`, already in the build through eframe), and
+  its `Debug` output is redacted. A refused agent costs the next one nothing:
+  `WsTransport`, which serves one connection, waits for another instead of
+  ending. IronChat had put a token proxy in front of Dewey's port, which left
+  that port open to a local scan; the handshake is the proxy's own, so its
+  agents work against Dewey's port unchanged.
 - An `inject_event` kind, `{"kind": "mobile", "event": "back"}` (also
   `suspend`, `resume`, `low_memory`), answered with whether the application
   consumed it and is still running. Works on `HeadlessDriver`.

@@ -307,6 +307,10 @@ duration breaks every `match` on `Event`, so it waits for a major version.
       elsewhere; IME commits arrive as `Event::TextInput`
 - [x] Agent protocol over TCP (`Program::with_agent_tcp`), and a `mobile`
       inject event, so Back is testable on `HeadlessDriver`
+- [x] A token for the network transports (`Program::with_agent_auth`,
+      `WsTransport::with_auth`): a first-line handshake checked in constant
+      time, with a deadline, before any request reaches the model. Opt-in:
+      without one, TCP serves whoever connects and logs a warning
 - [x] `scripts/mobile.py`: an APK built, signed and installed without Gradle
 - [ ] Android App Bundle (AAB) for the Play Store, and an Xcode project / IPA
 - [ ] Runtime permissions beyond `INTERNET`

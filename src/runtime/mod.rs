@@ -1260,6 +1260,9 @@ pub struct Program<M: Model> {
     pub(crate) options: ProgramOptions,
     pub(crate) plugins: crate::plugin::PluginRegistry,
     pub(crate) agent: AgentTransport,
+    /// What an agent over TCP must present first. See
+    /// [`Program::with_agent_auth`].
+    pub(crate) agent_auth: Option<crate::agent::AgentAuth>,
     /// Where tasks and senders post messages. Created with the program so a
     /// sender can be taken before the window opens.
     pub(crate) inbox: std::sync::Arc<Inbox<M::Msg>>,
@@ -1285,6 +1288,7 @@ impl<M: Model + 'static> Program<M> {
             options: ProgramOptions::default(),
             plugins: crate::plugin::PluginRegistry::new(),
             agent: AgentTransport::None,
+            agent_auth: None,
             inbox: Inbox::new(),
         }
     }
@@ -1372,14 +1376,47 @@ impl<M: Model + 'static> Program<M> {
     /// emulator, `adb forward tcp:7878 tcp:7878` gives an agent on the
     /// development machine the application running on the device.
     ///
-    /// **Anything that can reach the address can operate the application.**
-    /// On a desktop, loopback is reachable by every local process; on Android
-    /// it is reachable by every other application on the device, and the
-    /// manifest must grant `INTERNET` for the socket to open at all. Bind to
-    /// loopback, and leave this off in a build you ship.
+    /// **Without [`with_agent_auth`](Self::with_agent_auth), anything that
+    /// can reach the address can operate the application.** On a desktop,
+    /// loopback is reachable by every local process; on Android it is
+    /// reachable by every other application on the device, and the manifest
+    /// must grant `INTERNET` for the socket to open at all. Bind to loopback,
+    /// require a token, and leave this off in a build you ship.
     #[must_use]
     pub fn with_agent_tcp(mut self, addr: impl Into<String>) -> Self {
         self.agent = AgentTransport::Tcp(addr.into());
+        self
+    }
+
+    /// Require `auth` before serving an agent over TCP: each connection must
+    /// open with `{"auth":"<token>"}`, and one that does not is closed
+    /// before any request reaches the model. See [`crate::agent::auth`].
+    ///
+    /// ```no_run
+    /// use dewey::agent::AgentAuth;
+    /// use dewey::prelude::*;
+    ///
+    /// # #[derive(Default)] struct App;
+    /// # impl Model for App {
+    /// #     type Msg = ();
+    /// #     fn update(&mut self, _: ()) -> Command<()> { Command::None }
+    /// #     fn view(&self, _: &mut Frame<'_>) {}
+    /// # }
+    /// let auth = AgentAuth::generate().expect("the OS has a random source");
+    /// // Out of band: the terminal that started the application, not a log.
+    /// eprintln!("agent token: {}", auth.secret());
+    /// Program::new(App)
+    ///     .with_agent_tcp("127.0.0.1:7878")
+    ///     .with_agent_auth(auth)
+    ///     .run()
+    ///     .unwrap();
+    /// ```
+    ///
+    /// stdio needs no token, since only the process that started the
+    /// application can write to its stdin; this has no effect there.
+    #[must_use]
+    pub fn with_agent_auth(mut self, auth: crate::agent::AgentAuth) -> Self {
+        self.agent_auth = Some(auth);
         self
     }
 
@@ -1494,6 +1531,7 @@ impl<M: Model + 'static> Program<M> {
                     self.options,
                     self.plugins,
                     &self.agent,
+                    self.agent_auth,
                     self.inbox,
                     &cc.egui_ctx,
                 )))
@@ -1588,6 +1626,7 @@ impl<M: Model + 'static> DeweyApp<M> {
         options: ProgramOptions,
         mut plugins: crate::plugin::PluginRegistry,
         agent: &AgentTransport,
+        agent_auth: Option<crate::agent::AgentAuth>,
         inbox: std::sync::Arc<Inbox<M::Msg>>,
         ctx: &egui::Context,
     ) -> Self {
@@ -1642,8 +1681,14 @@ impl<M: Model + 'static> DeweyApp<M> {
                 let ctx = ctx.clone();
                 let wake: std::sync::Arc<dyn Fn() + Send + Sync> =
                     std::sync::Arc::new(move || ctx.request_repaint());
-                match crate::agent::rpc::serve_tcp(addr, jobs, wake) {
-                    Ok(bound) => log::info!("agent protocol listening on {bound}"),
+                let guarded = agent_auth.is_some();
+                match crate::agent::rpc::serve_tcp(addr, agent_auth, jobs, wake) {
+                    Ok(bound) if guarded => {
+                        log::info!("agent protocol listening on {bound}, token required");
+                    }
+                    Ok(bound) => log::warn!(
+                        "agent protocol listening on {bound} with no token: anything that                          can reach it can operate this window (see Program::with_agent_auth)"
+                    ),
                     Err(e) => log::warn!("agent transport could not listen on {addr}: {e}"),
                 }
                 Some(receiver)

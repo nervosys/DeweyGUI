@@ -101,6 +101,9 @@ path = "examples/chat_agpu.rs"
 required-features = ["agpu-backend"]
 
 [dependencies]
+# The agent token (`agent::AgentAuth::generate`): 256 bits from the OS.
+# Already in the default build through eframe's `ahash`.
+getrandom = "0.3"
 # GUI
 egui = { version = "0.31", optional = true }
 eframe = { version = "0.31", optional = true, default-features = false, features = [
