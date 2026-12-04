@@ -107,6 +107,9 @@ jobs:
           toolchain: "1.85"
       - uses: Swatinem/rust-cache@v2
       - run: cargo check --all-targets
+      # The mobile host too: its Android code is compiled out here, but it
+      # still has to parse on 1.85, and a let chain (1.88) did not.
+      - run: cargo check --features mobile --all-targets
 
   cross-platform:
     name: ${{ matrix.os }}

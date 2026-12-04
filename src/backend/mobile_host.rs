@@ -802,9 +802,13 @@ impl crate::notification::NotificationBackend for AndroidNotifications {
                     &[JValue::Int(visibility)],
                 )?;
             }
-            if let LockScreen::Redacted(text) = &notification.lock_screen
-                && !text.is_empty()
-            {
+            // Not a let chain: those need Rust 1.88, and the crate's MSRV is
+            // 1.85 (the parser refuses one even in code compiled out).
+            let redacted = match &notification.lock_screen {
+                LockScreen::Redacted(text) if !text.is_empty() => Some(text),
+                _ => None,
+            };
+            if let Some(text) = redacted {
                 // What the locked screen shows instead: the text alone.
                 let public = env.new_object(
                     jni_str!("android/app/Notification$Builder"),
