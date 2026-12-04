@@ -21,6 +21,9 @@
 //! One implementation, used by every host. The copies are what diverge.
 
 use super::Command;
+use super::services::{Dialogs, Services};
+use crate::clipboard::{ClipboardBackend, NoClipboard};
+use crate::dialog::NullDialogBackend;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -42,6 +45,11 @@ pub(crate) struct Inbox<Msg> {
     /// How to wake the host. Installed when the host starts; a message posted
     /// before then waits in the queue for the first frame.
     waker: Mutex<Option<Waker>>,
+    /// Where `WriteClipboard` and `ReadClipboard` go. Set by the application,
+    /// or else by the host for its platform.
+    clipboard: Mutex<Option<Arc<dyn ClipboardBackend>>>,
+    /// Who answers `OpenFile`, `SaveFile` and `ShowMessage`. Likewise.
+    dialogs: Mutex<Option<Dialogs>>,
 }
 
 impl<Msg: Send + 'static> Inbox<Msg> {
@@ -52,7 +60,43 @@ impl<Msg: Send + 'static> Inbox<Msg> {
             running: AtomicUsize::new(0),
             closed: AtomicBool::new(false),
             waker: Mutex::new(None),
+            clipboard: Mutex::new(None),
+            dialogs: Mutex::new(None),
         })
+    }
+
+    /// Use this clipboard, whatever the host would have picked.
+    pub(crate) fn set_clipboard(&self, clipboard: Arc<dyn ClipboardBackend>) {
+        *self.clipboard.lock().unwrap_or_else(|e| e.into_inner()) = Some(clipboard);
+    }
+
+    /// Use these dialogs, whatever the host would have picked.
+    pub(crate) fn set_dialogs(&self, dialogs: Dialogs) {
+        *self.dialogs.lock().unwrap_or_else(|e| e.into_inner()) = Some(dialogs);
+    }
+
+    /// The host's backends, for each service the application has not set.
+    pub(crate) fn provide(&self, services: Services) {
+        self.clipboard
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_or_insert(services.clipboard);
+        self.dialogs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_or_insert(services.dialogs);
+    }
+
+    fn clipboard(&self) -> Arc<dyn ClipboardBackend> {
+        let clipboard = self.clipboard.lock().unwrap_or_else(|e| e.into_inner());
+        clipboard.clone().unwrap_or_else(|| Arc::new(NoClipboard))
+    }
+
+    fn dialogs(&self) -> Dialogs {
+        let dialogs = self.dialogs.lock().unwrap_or_else(|e| e.into_inner());
+        dialogs
+            .clone()
+            .unwrap_or_else(|| Arc::new(NullDialogBackend))
     }
 
     /// How the host is woken when a message arrives. Only a windowed host
@@ -166,10 +210,10 @@ impl<Msg: Send + 'static> Inbox<Msg> {
         }
     }
 
-    /// Start a task command on its own thread and return `None`, or hand any
-    /// other command back for the host to carry out.
+    /// Start a task, clipboard or dialog command and return `None`, or hand
+    /// any other command back for the host to carry out.
     ///
-    /// Every host calls this first in its `process_command`, so the four task
+    /// Every host calls this first in its `process_command`, so these
     /// commands mean the same thing everywhere.
     pub(crate) fn start(self: &Arc<Self>, cmd: Command<Msg>) -> Option<Command<Msg>> {
         match cmd {
@@ -249,8 +293,41 @@ impl<Msg: Send + 'static> Inbox<Msg> {
                 }
                 None
             }
+            Command::WriteClipboard(text) => {
+                // On this thread, so a read started after it sees it.
+                self.clipboard().write_text(&text);
+                None
+            }
+            Command::ReadClipboard(then) => {
+                let clipboard = self.clipboard();
+                self.deliver(move || then(clipboard.read_text()));
+                None
+            }
+            Command::OpenFile { dialog, on_pick } => {
+                let dialogs = self.dialogs();
+                self.deliver(move || on_pick(dialogs.open_file(&dialog)));
+                None
+            }
+            Command::SaveFile { dialog, on_pick } => {
+                let dialogs = self.dialogs();
+                self.deliver(move || on_pick(dialogs.save_file(&dialog)));
+                None
+            }
+            Command::ShowMessage { message, on_close } => {
+                let dialogs = self.dialogs();
+                self.deliver(move || on_close(dialogs.message_box(&message)));
+                None
+            }
             other => Some(other),
         }
+    }
+
+    /// Run `work` on a task thread and post the message it returns.
+    fn deliver(self: &Arc<Self>, work: impl FnOnce() -> Msg + Send + 'static) {
+        let inbox = Arc::clone(self);
+        self.spawn(move || {
+            inbox.post(work());
+        });
     }
 }
 

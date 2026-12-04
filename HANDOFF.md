@@ -24,8 +24,15 @@ over TCP, and `scripts/mobile.py` to build an APK without Gradle.
   default backend a wheel turn reported (0, 0) and two scrolls in one frame
   moved once. `backend_parity` now checks the first two.
 - **Not a complete Tauri 2 replacement yet.** No AAB or IPA, no desktop
-  installers or updater, no clipboard, notifications, deep links or dialog
-  backends, and no real multiple windows. docs/mobile.md has the table.
+  installers or updater, no notifications or deep links, no dialogs on
+  phones or clipboard on iOS, and no real multiple windows. docs/mobile.md
+  has the table.
+- **Clipboard and dialogs** (branch `platform-services`, on top of
+  `background-tasks`): commands carried out by the shared inbox, so every
+  host agrees. Neither the real desktop clipboard nor a native dialog has
+  been exercised by hand yet — the sandbox this was written in reaches
+  neither, PowerShell's own `Get-Clipboard` included — and the Android
+  clipboard has only been compiled. Check those first.
 - **Tasks run off the UI thread now** (branch `background-tasks`, on top of
   `mobile-backend`). They never did, on any host, whatever the docs said.
   `Command::Stream` and `Program::sender` are new; `HeadlessDriver` delivers
@@ -145,7 +152,8 @@ These are honest `[~]` entries, not oversights:
 - **agpu’s own profiler** is off unless `with_profiling(true)` and read by
   nothing: that backend answers no agent requests, so `get_performance`
   cannot reach it. The other two hosts are wired and read
-- **tray and native dialogs** — types only, no platform backend
+- **the tray** — a real backend the runtime does not poll; the application
+  does
 - **multi-window** — in-memory bookkeeping that opens no windows
 - **the eframe pin** cannot move: wgpu-hal 30 needs `windows 0.62`, agpu pins
   wgpu 24 which needs `windows 0.58`

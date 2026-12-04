@@ -395,6 +395,24 @@ impl<M: Model + 'static> AgpuProgram<M> {
         MsgSender::new(Arc::clone(&self.inbox))
     }
 
+    /// The same as [`Program::with_clipboard`](crate::runtime::Program::with_clipboard).
+    pub fn with_clipboard(
+        self,
+        clipboard: impl crate::clipboard::ClipboardBackend + 'static,
+    ) -> Self {
+        self.inbox.set_clipboard(Arc::new(clipboard));
+        self
+    }
+
+    /// The same as [`Program::with_dialogs`](crate::runtime::Program::with_dialogs).
+    pub fn with_dialogs(
+        self,
+        dialogs: impl crate::dialog::DialogBackend + Send + Sync + 'static,
+    ) -> Self {
+        self.inbox.set_dialogs(Arc::new(dialogs));
+        self
+    }
+
     /// Override the default program options.
     pub fn with_options(mut self, options: ProgramOptions) -> Self {
         self.options = options;
@@ -552,6 +570,7 @@ impl<M: Model + 'static> RunningApp<M> {
         // else to draw.
         let wake = Arc::clone(&window);
         inbox.set_waker(move || wake.request_redraw());
+        inbox.provide(crate::runtime::Services::native());
 
         // Create wgpu instance with preferred backend
         let backends = backend.to_backends();
@@ -943,7 +962,12 @@ impl<M: Model + 'static> RunningApp<M> {
             Command::Task(_)
             | Command::TaskWithTimeout { .. }
             | Command::TaskCancellable { .. }
-            | Command::Stream(_) => unreachable!("started by the inbox above"),
+            | Command::Stream(_)
+            | Command::WriteClipboard(_)
+            | Command::ReadClipboard(_)
+            | Command::OpenFile { .. }
+            | Command::SaveFile { .. }
+            | Command::ShowMessage { .. } => unreachable!("carried out by the inbox above"),
         }
     }
 }

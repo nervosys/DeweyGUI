@@ -10,7 +10,9 @@ use std::time::Duration;
 use crate::core::{Position, Rect};
 use crate::ontology::OntologyRegistry;
 
+mod services;
 mod tasks;
+pub(crate) use services::Services;
 pub use tasks::MsgSender;
 pub(crate) use tasks::{Inbox, OwnedInbox};
 
@@ -120,6 +122,32 @@ pub enum Command<Msg> {
     /// reporting progress, a reply arriving token by token, a socket read
     /// until it closes. `send` returns `false` once the application has ended.
     Stream(Box<dyn FnOnce(MsgSender<Msg>) + Send>),
+    /// Put text on the clipboard. Done before the next command runs, so a
+    /// paste later in the same update sees it. See [`crate::clipboard`] for
+    /// which clipboard that is.
+    WriteClipboard(String),
+    /// Read the clipboard's text on a task thread, and deliver what the
+    /// closure makes of it: `None` when it holds no text or cannot be read.
+    ReadClipboard(Box<dyn FnOnce(Option<String>) -> Msg + Send>),
+    /// Show an open-file dialog on a task thread, and deliver what the
+    /// closure makes of the chosen paths: empty if the user cancelled, or if
+    /// no dialog backend could show one. See [`crate::dialog`].
+    OpenFile {
+        dialog: crate::dialog::OpenFileDialog,
+        on_pick: Box<dyn FnOnce(Vec<std::path::PathBuf>) -> Msg + Send>,
+    },
+    /// Show a save-file dialog on a task thread, and deliver what the closure
+    /// makes of the chosen path: `None` if the user cancelled.
+    SaveFile {
+        dialog: crate::dialog::SaveFileDialog,
+        on_pick: Box<dyn FnOnce(Option<std::path::PathBuf>) -> Msg + Send>,
+    },
+    /// Show a message box on a task thread, and deliver what the closure
+    /// makes of the button pressed.
+    ShowMessage {
+        message: crate::dialog::MessageBox,
+        on_close: Box<dyn FnOnce(crate::dialog::MessageBoxResult) -> Msg + Send>,
+    },
 }
 
 impl<Msg> Command<Msg> {
@@ -131,6 +159,69 @@ impl<Msg> Command<Msg> {
     /// [`Command::Stream`] without the `Box::new`.
     pub fn stream(task: impl FnOnce(MsgSender<Msg>) + Send + 'static) -> Self {
         Self::Stream(Box::new(task))
+    }
+
+    /// Copy `text` to the clipboard: [`Command::WriteClipboard`].
+    pub fn copy_text(text: impl Into<String>) -> Self {
+        Self::WriteClipboard(text.into())
+    }
+
+    /// Paste: read the clipboard and deliver `then(text)`.
+    ///
+    /// ```
+    /// use dewey::prelude::*;
+    ///
+    /// # #[derive(Debug)] enum Msg { Pasted(Option<String>) }
+    /// let paste: Command<Msg> = Command::read_clipboard(Msg::Pasted);
+    /// ```
+    pub fn read_clipboard(then: impl FnOnce(Option<String>) -> Msg + Send + 'static) -> Self {
+        Self::ReadClipboard(Box::new(then))
+    }
+
+    /// Ask the user for files to open, and deliver `then(paths)`.
+    ///
+    /// ```
+    /// use dewey::prelude::*;
+    /// use dewey::dialog::{FileFilter, OpenFileDialog};
+    /// use std::path::PathBuf;
+    ///
+    /// # #[derive(Debug)] enum Msg { Opened(Vec<PathBuf>) }
+    /// let open: Command<Msg> = Command::open_file(
+    ///     OpenFileDialog::new("Open a note")
+    ///         .with_filter(FileFilter::new("Text", vec!["txt".into(), "md".into()])),
+    ///     Msg::Opened,
+    /// );
+    /// ```
+    pub fn open_file(
+        dialog: crate::dialog::OpenFileDialog,
+        then: impl FnOnce(Vec<std::path::PathBuf>) -> Msg + Send + 'static,
+    ) -> Self {
+        Self::OpenFile {
+            dialog,
+            on_pick: Box::new(then),
+        }
+    }
+
+    /// Ask the user where to save, and deliver `then(path)`.
+    pub fn save_file(
+        dialog: crate::dialog::SaveFileDialog,
+        then: impl FnOnce(Option<std::path::PathBuf>) -> Msg + Send + 'static,
+    ) -> Self {
+        Self::SaveFile {
+            dialog,
+            on_pick: Box::new(then),
+        }
+    }
+
+    /// Show a message box, and deliver `then(button)`.
+    pub fn message_box(
+        message: crate::dialog::MessageBox,
+        then: impl FnOnce(crate::dialog::MessageBoxResult) -> Msg + Send + 'static,
+    ) -> Self {
+        Self::ShowMessage {
+            message,
+            on_close: Box::new(then),
+        }
     }
 }
 
@@ -175,6 +266,13 @@ impl<Msg: std::fmt::Debug> std::fmt::Debug for Command<Msg> {
             }
             Self::TaskCancellable { .. } => write!(f, "TaskCancellable(<fn>)"),
             Self::Stream(_) => write!(f, "Stream(<fn>)"),
+            Self::WriteClipboard(t) => f.debug_tuple("WriteClipboard").field(t).finish(),
+            Self::ReadClipboard(_) => write!(f, "ReadClipboard(<fn>)"),
+            Self::OpenFile { dialog, .. } => f.debug_tuple("OpenFile").field(dialog).finish(),
+            Self::SaveFile { dialog, .. } => f.debug_tuple("SaveFile").field(dialog).finish(),
+            Self::ShowMessage { message, .. } => {
+                f.debug_tuple("ShowMessage").field(message).finish()
+            }
         }
     }
 }
@@ -1226,6 +1324,27 @@ impl<M: Model + 'static> Program<M> {
         MsgSender::new(std::sync::Arc::clone(&self.inbox))
     }
 
+    /// Copy and paste through `clipboard` instead of the platform's. A test
+    /// passes an `Arc<MemoryClipboard>` and keeps a clone to see what was
+    /// copied. See [`crate::clipboard`].
+    pub fn with_clipboard(
+        self,
+        clipboard: impl crate::clipboard::ClipboardBackend + 'static,
+    ) -> Self {
+        self.inbox.set_clipboard(std::sync::Arc::new(clipboard));
+        self
+    }
+
+    /// Answer open, save and message dialogs with `dialogs` instead of the
+    /// platform's. How a test answers a dialog. See [`crate::dialog`].
+    pub fn with_dialogs(
+        self,
+        dialogs: impl crate::dialog::DialogBackend + Send + Sync + 'static,
+    ) -> Self {
+        self.inbox.set_dialogs(std::sync::Arc::new(dialogs));
+        self
+    }
+
     /// Serve the agent protocol on stdin/stdout while the window is open.
     ///
     /// Until this existed an application was agent-driven or windowed and
@@ -1496,6 +1615,7 @@ impl<M: Model + 'static> DeweyApp<M> {
         // moved.
         let repaint = ctx.clone();
         inbox.set_waker(move || repaint.request_repaint());
+        inbox.provide(Services::native());
         driver.host_inbox(inbox);
 
         // The reader thread parses stdin and waits on the frame loop for each
@@ -1761,7 +1881,12 @@ impl<M: Model + 'static> DeweyApp<M> {
             Command::Task(_)
             | Command::TaskWithTimeout { .. }
             | Command::TaskCancellable { .. }
-            | Command::Stream(_) => unreachable!("started by the inbox above"),
+            | Command::Stream(_)
+            | Command::WriteClipboard(_)
+            | Command::ReadClipboard(_)
+            | Command::OpenFile { .. }
+            | Command::SaveFile { .. }
+            | Command::ShowMessage { .. } => unreachable!("carried out by the inbox above"),
         }
     }
 }

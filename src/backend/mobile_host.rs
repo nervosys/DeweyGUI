@@ -154,6 +154,17 @@ impl<M: Model + 'static> Program<M> {
             });
         }
 
+        // Android's clipboard, unless the application brought its own. No
+        // dialogs: the system's file picker answers through an activity
+        // result, which a native activity has no way to receive yet.
+        #[cfg(target_os = "android")]
+        self.inbox.provide(crate::runtime::Services {
+            clipboard: std::sync::Arc::new(AndroidClipboard {
+                app: android_app.clone(),
+            }),
+            dialogs: std::sync::Arc::new(crate::dialog::NullDialogBackend),
+        });
+
         let title = self.model.title().to_string();
         let size = (self.options.width, self.options.height);
         let shell = MobileShell::with_touch(self, &ctx, options.touch);
@@ -407,6 +418,138 @@ fn android_soft_keyboard(app: &AndroidApp, show: bool) {
 /// 190 ms. At a second a frame, typed characters waited long enough for
 /// Android to discard them as stale: "Hello" arrived as "Hel". A real phone's
 /// Vulkan has no such problem, so this is the emulator only.
+/// Android's clipboard, through `ClipboardManager` over JNI.
+///
+/// Reads come from a task thread, which `attach_current_thread` attaches to
+/// the VM for the length of the call; `ClipData` and `ClipboardManager` are
+/// framework classes, which a native thread's class loader finds. Android 10
+/// and later let only the application in the foreground read the clipboard,
+/// which a running Dewey application is.
+#[cfg(target_os = "android")]
+struct AndroidClipboard {
+    app: AndroidApp,
+}
+
+#[cfg(target_os = "android")]
+impl crate::clipboard::ClipboardBackend for AndroidClipboard {
+    fn read_text(&self) -> Option<String> {
+        use jni::objects::{JObject, JString, JValue};
+        use jni::{jni_sig, jni_str};
+
+        // SAFETY: as in `android_window_insets`.
+        let vm = unsafe { jni::JavaVM::from_raw(self.app.vm_as_ptr().cast()) };
+        let result = vm.attach_current_thread(|env| -> jni::errors::Result<Option<String>> {
+            let activity = unsafe { JObject::from_raw(env, self.app.activity_as_ptr().cast()) };
+            let service = env.new_string("clipboard")?;
+            let manager = env
+                .call_method(
+                    &activity,
+                    jni_str!("getSystemService"),
+                    jni_sig!("(Ljava/lang/String;)Ljava/lang/Object;"),
+                    &[JValue::Object(&service)],
+                )?
+                .l()?;
+            let clip = env
+                .call_method(
+                    &manager,
+                    jni_str!("getPrimaryClip"),
+                    jni_sig!("()Landroid/content/ClipData;"),
+                    &[],
+                )?
+                .l()?;
+            if clip.is_null() {
+                return Ok(None);
+            }
+            let count = env
+                .call_method(&clip, jni_str!("getItemCount"), jni_sig!("()I"), &[])?
+                .i()?;
+            if count == 0 {
+                return Ok(None);
+            }
+            let item = env
+                .call_method(
+                    &clip,
+                    jni_str!("getItemAt"),
+                    jni_sig!("(I)Landroid/content/ClipData$Item;"),
+                    &[JValue::Int(0)],
+                )?
+                .l()?;
+            // Whatever the item holds — text, a URI, an intent — as text.
+            let text = env
+                .call_method(
+                    &item,
+                    jni_str!("coerceToText"),
+                    jni_sig!("(Landroid/content/Context;)Ljava/lang/CharSequence;"),
+                    &[JValue::Object(&activity)],
+                )?
+                .l()?;
+            if text.is_null() {
+                return Ok(None);
+            }
+            let string = env
+                .call_method(
+                    &text,
+                    jni_str!("toString"),
+                    jni_sig!("()Ljava/lang/String;"),
+                    &[],
+                )?
+                .l()?;
+            let string = env.cast_local::<JString>(string)?;
+            Ok(Some(string.try_to_string(env)?))
+        });
+        result.unwrap_or_else(|e| {
+            log::warn!("could not read the clipboard: {e}");
+            None
+        })
+    }
+
+    fn write_text(&self, text: &str) -> bool {
+        use jni::objects::{JObject, JValue};
+        use jni::{jni_sig, jni_str};
+
+        // SAFETY: as in `android_window_insets`.
+        let vm = unsafe { jni::JavaVM::from_raw(self.app.vm_as_ptr().cast()) };
+        let result = vm.attach_current_thread(|env| -> jni::errors::Result<()> {
+            let activity = unsafe { JObject::from_raw(env, self.app.activity_as_ptr().cast()) };
+            let service = env.new_string("clipboard")?;
+            let manager = env
+                .call_method(
+                    &activity,
+                    jni_str!("getSystemService"),
+                    jni_sig!("(Ljava/lang/String;)Ljava/lang/Object;"),
+                    &[JValue::Object(&service)],
+                )?
+                .l()?;
+            let label = env.new_string("text")?;
+            let text = env.new_string(text)?;
+            let clip = env
+                .call_static_method(
+                    jni_str!("android/content/ClipData"),
+                    jni_str!("newPlainText"),
+                    jni_sig!(
+                        "(Ljava/lang/CharSequence;Ljava/lang/CharSequence;)Landroid/content/ClipData;"
+                    ),
+                    &[JValue::Object(&label), JValue::Object(&text)],
+                )?
+                .l()?;
+            env.call_method(
+                &manager,
+                jni_str!("setPrimaryClip"),
+                jni_sig!("(Landroid/content/ClipData;)V"),
+                &[JValue::Object(&clip)],
+            )?;
+            Ok(())
+        });
+        match result {
+            Ok(()) => true,
+            Err(e) => {
+                log::warn!("could not write the clipboard: {e}");
+                false
+            }
+        }
+    }
+}
+
 fn backends(default: egui_wgpu::wgpu::Backends) -> egui_wgpu::wgpu::Backends {
     if let Some(chosen) = egui_wgpu::wgpu::Backends::from_env() {
         return chosen;

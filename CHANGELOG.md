@@ -34,6 +34,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   handle a long-lived worker uses to post messages from any thread — a socket
   reader, a sync loop, a push channel — instead of being polled on `Tick`.
 - `HeadlessDriver::wait_for_tasks`, `deliver_posted` and `running_tasks`.
+- **Clipboard.** `Command::copy_text` writes before the next command runs, so
+  a paste later in the same update sees it; `Command::read_clipboard` reads
+  on a task thread. The system clipboard on the desktop (`arboard`, already
+  in the build through eframe), `ClipboardManager` over JNI on Android, and
+  an in-memory clipboard in `HeadlessDriver`, so a test never touches the
+  machine's. `Program::with_clipboard` (and agpu's and the driver's) sets
+  another; `clipboard::{ClipboardBackend, MemoryClipboard, NoClipboard,
+  SystemClipboard}`. Text only. No clipboard on iOS yet.
+- **Dialogs that open.** `Command::open_file`, `save_file` and `message_box`
+  show a dialog on a task thread and deliver the answer as a message; the
+  window keeps drawing meanwhile. The new `dialogs` feature adds
+  `NativeDialogBackend` over `rfd` 0.17 (0.18 needs Rust 1.92): the system
+  dialogs on Windows and macOS, the XDG portal on Linux. Without the feature,
+  headless, and on phones, every dialog answers as cancelled.
+  `Program::with_dialogs` sets another backend, which is how a test answers
+  one. Until now `dialog.rs` was types only and the runtime never called a
+  backend.
 
 - **Phones, behind the new `mobile` feature.** `Program::run_mobile` runs an
   application on Android (a NativeActivity, entered through

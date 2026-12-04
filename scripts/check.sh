@@ -59,6 +59,11 @@ if [ "${1:-}" = "--all" ]; then
         run cargo test --features system-tray
     fi
 
+    # Native dialogs: the Windows and macOS system dialogs, the XDG portal
+    # on Linux. Nothing here opens one.
+    run cargo clippy --features dialogs --all-targets -- -D warnings
+    run cargo test --features dialogs
+
     # The phone backend: its headless half here, the device half compiled for
     # Android when cargo-ndk is installed and for iOS when the target is.
     run cargo clippy --features mobile --all-targets -- -D warnings

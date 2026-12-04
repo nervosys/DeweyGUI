@@ -221,8 +221,8 @@ feature by feature:
 | Auto-updater | **No** | Plugin |
 | System tray | Yes (`system-tray`) | Yes |
 | Multiple windows | **No** (`WindowManager` keeps records, opens nothing) | Yes |
-| File and message dialogs | **Trait only**, no platform implementation | Plugin |
-| Clipboard | **No** | Plugin |
+| File and message dialogs | Desktop only (`dialogs` feature); **none on phones** — the Android picker answers through an activity result a native activity cannot receive yet | Plugin |
+| Clipboard | Desktop and Android (text); **none on iOS** | Plugin |
 | Notifications | **No** | Plugin |
 | Deep links / URL schemes | **No** | Plugin |
 | Biometric prompt (Android `BiometricPrompt`) | **No** | Plugin |
@@ -234,6 +234,6 @@ feature by feature:
 So Dewey is not yet a complete Tauri 2 replacement. It covers what a phone
 application's *interface* needs, on Android today. The bolded rows are what
 remains for the rest: packaging (AAB, IPA, desktop installers, signing for
-stores), the platform services Tauri ships as plugins (dialogs, clipboard,
-notifications, deep links, updater), real multiple windows, and an iOS run
-on real hardware.
+stores), the platform services Tauri ships as plugins (notifications, deep
+links, an updater, dialogs on phones, the iOS clipboard), real multiple
+windows, and an iOS run on real hardware.

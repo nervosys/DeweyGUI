@@ -241,8 +241,16 @@ duration breaks every `match` on `Event`, so it waits for a major version.
       `system-tray` feature) — a real icon on Windows, macOS and Linux; still
       not wired into the runtime, so the application owns the backend and polls
       it from `update`
-- [~] Native file dialogs (`DialogBackend` trait, `OpenFileDialog`,
-      `SaveFileDialog`, `MessageBox`) — types only, no platform backend
+- [x] Native file dialogs: `Command::open_file`, `save_file` and
+      `message_box`, run on a task thread through the shared inbox, so every
+      host means the same thing by them. `NativeDialogBackend` over `rfd`
+      behind the `dialogs` feature (Windows, macOS, the XDG portal on Linux);
+      `Program::with_dialogs` for tests. Not modal: the dialog has no parent
+      window, since the handle cannot leave the UI thread. Not on phones
+- [x] Clipboard: `Command::copy_text` and `Command::read_clipboard`. The
+      system clipboard over `arboard` on the desktop, `ClipboardManager` over
+      JNI on Android, an in-memory one in `HeadlessDriver`. Text only; none on
+      iOS yet
 
 ### v1.3 — Performance & Polish
 - [~] GPU-accelerated canvas rendering (`RenderBatch`, `RenderPrimitive`, quad
@@ -302,8 +310,10 @@ duration breaks every `match` on `Event`, so it waits for a major version.
 - [x] `scripts/mobile.py`: an APK built, signed and installed without Gradle
 - [ ] Android App Bundle (AAB) for the Play Store, and an Xcode project / IPA
 - [ ] Runtime permissions beyond `INTERNET`
-- [ ] Desktop installers, an updater, clipboard, notifications, deep links and
-      dialog backends — what Tauri 2 ships as plugins (docs/mobile.md compares)
+- [x] Clipboard (desktop and Android) and dialogs (desktop)
+- [ ] Desktop installers, an updater, notifications, deep links, dialogs on
+      phones, the iOS clipboard — the rest of what Tauri 2 ships as plugins
+      (docs/mobile.md compares)
 
 ---
 

@@ -76,6 +76,8 @@
 //! | `backend`   | egui/eframe (wgpu) + test backend                |
 //! | `focus`     | Tab navigation focus management                  |
 //! | `overlay`   | Modal/dialog overlay stack                       |
+//! | `clipboard` | Copy and paste, per platform                     |
+//! | `dialog`    | Open, save and message dialogs                   |
 //! | `theme`     | Token-based theming with dark/light presets       |
 //! | `util`      | Fuzzy matching, undo/redo, state persistence     |
 
@@ -90,6 +92,7 @@ pub mod drag;
 // Re-export derive macro
 #[cfg(feature = "derive")]
 pub use dewey_derive::Widget;
+pub mod clipboard;
 pub mod dialog;
 pub mod error;
 pub mod event;

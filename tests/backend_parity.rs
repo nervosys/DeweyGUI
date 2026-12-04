@@ -798,3 +798,43 @@ fn every_host_runs_tasks_off_the_ui_thread() {
         );
     }
 }
+
+/// The clipboard and dialog commands are carried out by the shared inbox,
+/// which the check above already holds every host to. What a host still
+/// decides is which backends its platform has, and a host that forgot to say
+/// would answer every paste with nothing and every dialog as cancelled.
+#[test]
+fn every_host_provides_a_clipboard_and_dialogs() {
+    for (name, file, services) in [
+        (
+            "the default backend",
+            "src/runtime/mod.rs",
+            "provide(Services::native())",
+        ),
+        (
+            "the agpu backend",
+            "src/backend/agpu_backend.rs",
+            "provide(crate::runtime::Services::native())",
+        ),
+        (
+            "the headless driver",
+            "src/agent/driver.rs",
+            "provide(crate::runtime::Services::headless())",
+        ),
+        (
+            "the phone host",
+            "src/backend/mobile_host.rs",
+            "clipboard:std::sync::Arc::new(AndroidClipboard",
+        ),
+    ] {
+        let text: String = source(file)
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        let services: String = services.chars().filter(|c| !c.is_whitespace()).collect();
+        assert!(
+            text.contains(&services),
+            "{name} does not give the inbox its platform's clipboard and dialogs"
+        );
+    }
+}

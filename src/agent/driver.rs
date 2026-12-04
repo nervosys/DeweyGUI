@@ -115,9 +115,36 @@ impl<M: Model + 'static> HeadlessDriver<M> {
             window_requests: Vec::new(),
             host: "headless",
             painted: Vec::new(),
-            inbox: crate::runtime::OwnedInbox::new(crate::runtime::Inbox::new()),
+            inbox: {
+                let inbox = crate::runtime::Inbox::new();
+                inbox.provide(crate::runtime::Services::headless());
+                crate::runtime::OwnedInbox::new(inbox)
+            },
             delivers_posted: true,
         }
+    }
+
+    /// Copy and paste through `clipboard`. The driver starts with a
+    /// [`MemoryClipboard`](crate::clipboard::MemoryClipboard) of its own, so
+    /// a test never touches the clipboard of the machine running it; pass an
+    /// `Arc` of one and keep a clone to look at what was copied.
+    pub fn with_clipboard(
+        self,
+        clipboard: impl crate::clipboard::ClipboardBackend + 'static,
+    ) -> Self {
+        self.inbox.set_clipboard(std::sync::Arc::new(clipboard));
+        self
+    }
+
+    /// Answer open, save and message dialogs with `dialogs`. The driver
+    /// starts with [`NullDialogBackend`](crate::dialog::NullDialogBackend),
+    /// which answers as if the user cancelled.
+    pub fn with_dialogs(
+        self,
+        dialogs: impl crate::dialog::DialogBackend + Send + Sync + 'static,
+    ) -> Self {
+        self.inbox.set_dialogs(std::sync::Arc::new(dialogs));
+        self
     }
 
     /// A handle that delivers messages to this application from any thread.
@@ -1187,7 +1214,12 @@ impl<M: Model + 'static> HeadlessDriver<M> {
             Command::Task(_)
             | Command::TaskWithTimeout { .. }
             | Command::TaskCancellable { .. }
-            | Command::Stream(_) => unreachable!("started by the inbox above"),
+            | Command::Stream(_)
+            | Command::WriteClipboard(_)
+            | Command::ReadClipboard(_)
+            | Command::OpenFile { .. }
+            | Command::SaveFile { .. }
+            | Command::ShowMessage { .. } => unreachable!("carried out by the inbox above"),
         }
     }
 }

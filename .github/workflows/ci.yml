@@ -43,6 +43,10 @@ jobs:
       # the safe area, the keyboard — runs headless on the desktop like the
       # rest of the suite. The jobs below compile it for the phones.
       - run: cargo test --features mobile
+      # Native dialogs, over the XDG portal on Linux: built here with
+      # warnings as errors, and on Windows and macOS below. No job opens one;
+      # a dialog needs someone to answer it.
+      - run: cargo clippy --features dialogs --all-targets -- -D warnings
 
       # `system-tray` needs GTK on Linux, so it is compiled on the
       # cross-platform job below rather than here. It arrived as a whole
@@ -115,6 +119,7 @@ jobs:
       # Windows and macOS need no system packages for it; the Linux jobs
       # would need libgtk-3-dev before this could run there.
       - run: cargo test --features system-tray
+      - run: cargo test --features dialogs
 
   # Android: the library for both ABIs a release ships, and an installable
   # APK of the example, built by the same script a developer runs. Nothing
