@@ -34,7 +34,10 @@ fn uses_outside(module: &str) -> usize {
                 stack.push(path);
                 continue;
             }
-            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+            let name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or_default();
             if name != format!("{module}.rs") && name.ends_with(".rs") {
                 let text = std::fs::read_to_string(&path).unwrap_or_default();
                 count += text

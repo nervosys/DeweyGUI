@@ -1075,10 +1075,12 @@ dependencies = [
 name = "deweygui"
 version = "1.2.0"
 dependencies = [
+ "arboard",
  "compact_str",
  "eframe",
  "egui",
  "env_logger",
+ "getrandom 0.3.4",
  "log",
  "serde",
  "serde_json",

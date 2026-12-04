@@ -42,9 +42,18 @@ Agentic-first GUI framework for Rust with pluggable rendering backends.
 - [x] Error types (`DeweyError`, `DeweyResult`)
 
 ### Task Command Execution
-- [x] Synchronous task execution in HeadlessDriver, RpcTransport, DeweyApp
-- [x] Async task support via `Command::Task` with `CancellationToken`
-- [x] Task cancellation and timeout handling
+- [x] Tasks run on threads of their own in every host, through one shared
+      inbox (`runtime/tasks.rs`); results reach `update` on a later frame and
+      wake an idle window. Until the unreleased version, every host ran
+      `Command::Task` inside `update` on the UI thread, despite documenting it
+      as asynchronous: a slow task froze the window, a timeout blocked the
+      frame for its whole length, and a cancellation token could never be used
+- [x] `Command::TaskWithTimeout` (first to finish wins) and
+      `Command::TaskCancellable` (cancellable while it runs)
+- [x] `Command::Stream` and `MsgSender`: one thread, many ordered messages
+- [x] `Program::sender` for a worker that lives as long as the application;
+      `send` returns `false` once it has ended
+- [x] `HeadlessDriver::wait_for_tasks`, so a test can say "and now it finishes"
 
 ### Agent Protocol
 - [x] JSON Lines stdin/stdout protocol (15 request types)
@@ -232,8 +241,16 @@ duration breaks every `match` on `Event`, so it waits for a major version.
       `system-tray` feature) — a real icon on Windows, macOS and Linux; still
       not wired into the runtime, so the application owns the backend and polls
       it from `update`
-- [~] Native file dialogs (`DialogBackend` trait, `OpenFileDialog`,
-      `SaveFileDialog`, `MessageBox`) — types only, no platform backend
+- [x] Native file dialogs: `Command::open_file`, `save_file` and
+      `message_box`, run on a task thread through the shared inbox, so every
+      host means the same thing by them. `NativeDialogBackend` over `rfd`
+      behind the `dialogs` feature (Windows, macOS, the XDG portal on Linux);
+      `Program::with_dialogs` for tests. Not modal: the dialog has no parent
+      window, since the handle cannot leave the UI thread. Not on phones
+- [x] Clipboard: `Command::copy_text` and `Command::read_clipboard`. The
+      system clipboard over `arboard` on the desktop, `ClipboardManager` over
+      JNI on Android, an in-memory one in `HeadlessDriver`. Text only; none on
+      iOS yet
 
 ### v1.3 — Performance & Polish
 - [~] GPU-accelerated canvas rendering (`RenderBatch`, `RenderPrimitive`, quad
@@ -270,6 +287,54 @@ duration breaks every `match` on `Event`, so it waits for a major version.
       the profiler it keeps. Its `update` timer is never started either
 - [x] ProgramOptions parity (fullscreen, transparent window support)
 - [x] Unit tests (24 tests — type conversion, event conversion, builder API)
+
+### Unreleased — Phones (`mobile` feature)
+- [x] Android host: winit + egui-wgpu on a NativeActivity, `Program::run_mobile`,
+      `android_main!`. Run on an API 36 x86_64 emulator: touch, Back, the
+      keyboard, the lifecycle and relaunch, each checked by screenshot and by
+      the agent's tree (docs/mobile.md lists the run). Compiled for arm64-v8a;
+      not yet run on a physical phone
+- [~] iOS host — the same code, compiled for `aarch64-apple-ios` and never
+      run: there was no Mac. No safe area either, since winit 0.30 cannot ask
+      for one; an application sets `MobileOptions::insets`
+- [x] Touch read as taps, scrolls, drags and long presses (`TouchInterpreter`),
+      in platform-free code tested headless
+- [x] `Model::handle_mobile` for Back, suspend, resume, low memory and insets;
+      unconsumed Back ends the application
+- [x] Safe area applied to layout, hit-testing and the agent's tree; Android's
+      read from `WindowInsets` over JNI, keyboard included
+- [x] On-screen keyboard raised for a focused `TextInput`, lowered on a tap
+      elsewhere; IME commits arrive as `Event::TextInput`
+- [x] Agent protocol over TCP (`Program::with_agent_tcp`), and a `mobile`
+      inject event, so Back is testable on `HeadlessDriver`
+- [x] A token for the network transports (`Program::with_agent_auth`,
+      `WsTransport::with_auth`): a first-line handshake checked in constant
+      time, with a deadline, before any request reaches the model. Opt-in:
+      without one, TCP serves whoever connects and logs a warning
+- [x] `scripts/mobile.py`: an APK built, signed and installed without Gradle
+- [ ] Android App Bundle (AAB) for the Play Store, and an Xcode project / IPA
+- [x] Runtime permissions: `Command::request_permission`, declared through
+      `permissions = [...]` for `scripts/mobile.py`, answered through
+      `DeweyActivity` on Android (emulator verified); a notification waits
+      for the answer to its own request. Not on iOS
+- [x] Clipboard (desktop and Android) and dialogs (desktop)
+- [x] Dialogs on Android: the document picker for open and save, and an
+      `AlertDialog`, through `DeweyActivity` (emulator verified). No
+      directory picking
+- [x] Notifications: `Command::notify`, desktop behind `notifications`,
+      Android over JNI. Verified on the emulator; the desktop not yet by hand
+- [x] Notification tags: replace, cancel, and taps reaching `update`
+      (Android, Linux, the headless driver); lock-screen privacy (Android)
+- [ ] Notification tags and taps on Windows and macOS, and action buttons
+- [x] Deep links: `Program::on_deep_link`; Android through a `VIEW` intent
+      filter from `deep_links = [...]`, running or cold (emulator verified);
+      Windows and Linux from the launch argument
+- [ ] Deep links: registering the scheme on Windows and Linux, forwarding a
+      link to the running instance, and macOS and iOS (Apple events winit
+      0.30 does not pass on)
+- [ ] Desktop installers, an updater, the iOS clipboard, notifications and
+      dialogs — the rest of what Tauri 2 ships as plugins
+      (docs/mobile.md compares)
 
 ---
 
@@ -391,7 +456,9 @@ what they are worth depends on whether the agent has an alternative.
 | CI/CD               | Complete                               |
 | Examples (11)       | Complete                               |
 | agpu GPU backend    | Complete                               |
-| Async tasks         | Complete                               |
+| Async tasks         | Off the UI thread on every host        |
 | Painter abstraction | Complete                               |
 | Web backend         | A painter; no runner or event loop     |
+| Android             | Runs (emulator); no phone, no AAB yet  |
+| iOS                 | Compiles; never run                    |
 | crates.io publish   | Planned (v2.0)                         |

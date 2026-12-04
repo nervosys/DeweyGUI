@@ -1,0 +1,49 @@
+# A Dewey application that runs on Android, iOS and the desktop from one
+# source tree — the shape Tauri 2 gives a mobile project: the application in a
+# library, `main` for the desktop and iOS, `android_main` for Android.
+#
+#   cargo run                                       the desktop, drawn as a phone
+#   python ../../scripts/mobile.py android run      an APK, installed and started
+#
+# Its own package rather than an `[[example]]`, because Android loads a shared
+# library and cargo builds examples as executables.
+[package]
+name = "dewey-mobile-example"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+name = "dewey_mobile_example"
+crate-type = ["cdylib", "rlib"]
+
+# Named apart from the library: on Windows the two would otherwise write the
+# same .pdb.
+[[bin]]
+name = "dewey-notes"
+path = "src/main.rs"
+
+[features]
+# Serve the agent protocol on 127.0.0.1:7878, for `adb forward`.
+agent = []
+
+[dependencies]
+dewey = { package = "deweygui", path = "../..", features = ["mobile"] }
+log = "0.4"
+
+[target.'cfg(target_os = "android")'.dependencies]
+android_logger = "0.14"
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+env_logger = "0.11"
+
+# Read by scripts/mobile.py, which packages the library into an APK.
+[package.metadata.dewey.mobile]
+app_id = "ai.nervosys.dewey.notes"
+label = "Dewey Notes"
+# Remind posts a notification, which Android 13 and later allow only with
+# this declared and granted.
+permissions = ["POST_NOTIFICATIONS"]
+# dewey-notes://note/3 opens note 3. The same scheme as LINK_SCHEME in
+# src/lib.rs, which is what the application accepts.
+deep_links = ["dewey-notes"]

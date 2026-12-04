@@ -8,6 +8,84 @@ what is knowingly still broken, and what the money bought.
 
 ---
 
+## Since then: phones (3 December 2026, not yet committed)
+
+The `mobile` feature: Android and iOS hosts over winit and egui-wgpu,
+`Model::handle_mobile`, touch, the safe area, the keyboard, the agent protocol
+over TCP, and `scripts/mobile.py` to build an APK without Gradle.
+[docs/mobile.md](docs/mobile.md) has what was run and how.
+
+- **Android** runs on an API 36 emulator, every behaviour checked by screenshot
+  and by the agent's tree. Not run on a physical phone yet.
+- **iOS** compiles and has never run. Treat every iOS claim as unverified until
+  someone with a Mac runs `examples/mobile`.
+- **Desktop defects it exposed**, fixed in every host: a right-click pressed
+  buttons, a scroll over a list's rows never reached the list, and in the
+  default backend a wheel turn reported (0, 0) and two scrolls in one frame
+  moved once. `backend_parity` now checks the first two.
+- **Not a complete Tauri 2 replacement yet.** No AAB or IPA, no desktop
+  installers or updater, deep links only on Android (and partly on the
+  desktop), nothing of this on iOS, and no real multiple windows. docs/mobile.md has the table.
+- **Clipboard and dialogs** (branch `platform-services`, on top of
+  `background-tasks`): commands carried out by the shared inbox, so every
+  host agrees. Neither the real desktop clipboard nor a native dialog has
+  been exercised by hand yet — the sandbox this was written in reaches
+  neither, PowerShell's own `Get-Clipboard` included. Check those first.
+  The Android clipboard has since been exercised on the emulator (branch
+  `notifications`): Copy, then Paste, round-trips through
+  `ClipboardManager`.
+- **Notifications** (branch `notifications`, on top of `agent-auth`):
+  `Command::notify`; desktop behind the `notifications` feature (not yet
+  seen by hand, for the same sandbox reason), Android over JNI, verified on
+  the emulator end to end — see docs/mobile.md. The mobile example has Copy,
+  Paste and Remind buttons that exercise both.
+- **Notification tags** (branch `notification-tags`, on top of
+  `notifications`), asked for by IronChat: replace and cancel by tag, taps to
+  `Program::on_notification_tap`, `LockScreen`. Android needed the first
+  Java in the project, `scripts/android/DeweyActivity.java`, because a
+  native activity never hears `onNewIntent`; `mobile.py` compiles it when a
+  JDK is present. All four Android paths verified on the emulator. Linux
+  compiles (`cargo clippy --target x86_64-unknown-linux-gnu`) but has not
+  run; Windows and macOS ignore tags, since `notify-rust` 4.15 offers no
+  way to replace, close or hear a click there.
+- **Runtime permissions** (branch `permissions`, on top of `phone-dialogs`):
+  `Command::request_permission` answering `Granted`, `Denied` or `Blocked`.
+  On Android this goes through `DeweyActivity.onRequestPermissionsResult`,
+  one request at a time. `Blocked` comes from the rationale flag before and
+  after the request plus a note of what was asked before; timing was tried
+  first and the emulator disproved it. A notification now waits for the
+  answer to its own request instead of being dropped. The whole sequence
+  (allow, first refusal, second refusal, blocked with no dialog) was
+  verified on the emulator.
+- **Dialogs on Android** (branch `phone-dialogs`, on top of `deep-links`):
+  the document picker and `AlertDialog`, through two more `DeweyActivity`
+  methods (`onActivityResult`, and a hop to the UI thread). Open answers with
+  copies in the cache. Save answers with a staged file that inotify copies
+  into the document on each close, because reopening the document's own
+  descriptor (`/proc/self/fd/N`) is refused, which the emulator showed. Save,
+  open with Cancel and OK, and backing out all verified on the emulator; the
+  staging is tested on Linux.
+- **Deep links** (branch `deep-links`, on top of `notification-tags`):
+  `Program::on_deep_link(schemes, f)`. Android reads `VIEW` intents through
+  the same `DeweyActivity` path as notification taps, and the activity is
+  now `singleTask`; running, backgrounded and cold links verified on the
+  emulator. Windows and Linux take the link from the launch argument, which
+  no OS has yet delivered in a test. Not built: registering the scheme on the
+  desktop, forwarding to a running instance, and macOS/iOS (winit 0.30 drops
+  Apple's URL events).
+- **Tasks run off the UI thread now** (branch `background-tasks`, on top of
+  `mobile-backend`). They never did, on any host, whatever the docs said.
+  `Command::Stream` and `Program::sender` are new; `HeadlessDriver` delivers
+  posted messages before each request and `wait_for_tasks` waits for them.
+- IronChat (`../../communication/IronChat`) is pinned to `background-tasks`
+  (b971912) and calls `Program::with_agent_tcp`; rename it only with notice.
+  It runs its own token proxy in front of Dewey's port because Dewey had no
+  auth hook. `Program::with_agent_auth` (branch `agent-auth`) speaks the same
+  `{"auth":"<token>"}` handshake, so once that lands IronChat can drop the
+  proxy and the unauthenticated inner port behind it.
+
+---
+
 ## The two patterns
 
 Nearly every defect in this range was one of two shapes.
@@ -118,7 +196,8 @@ These are honest `[~]` entries, not oversights:
 - **agpu’s own profiler** is off unless `with_profiling(true)` and read by
   nothing: that backend answers no agent requests, so `get_performance`
   cannot reach it. The other two hosts are wired and read
-- **tray and native dialogs** — types only, no platform backend
+- **the tray** — a real backend the runtime does not poll; the application
+  does
 - **multi-window** — in-memory bookkeeping that opens no windows
 - **the eframe pin** cannot move: wgpu-hal 30 needs `windows 0.62`, agpu pins
   wgpu 24 which needs `windows 0.58`
