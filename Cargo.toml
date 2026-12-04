@@ -28,8 +28,8 @@ name = "dewey"
 
 [features]
 default = ["egui-backend"]
-egui-backend = ["dep:egui", "dep:eframe"]
-agpu-backend = ["dep:agpu", "dep:winit", "dep:pollster"]
+egui-backend = ["dep:egui", "dep:eframe", "dep:arboard"]
+agpu-backend = ["dep:agpu", "dep:winit", "dep:pollster", "dep:arboard"]
 ws-transport = ["dep:tungstenite"]
 # eframe must also collect an AccessKit tree, or `publish` has nothing to
 # attach nodes to. Going through eframe rather than egui directly keeps
@@ -41,6 +41,22 @@ derive = ["dep:dewey-derive"]
 # libappindicator and a GTK main loop at runtime. Without it `tray.rs` stays
 # what it has always been, a set of types and a null backend.
 system-tray = ["dep:tray-icon", "dep:gtk"]
+# Android and iOS, over winit with egui and wgpu — and the desktop, drawn the
+# way a phone would be, for developing against. Its own winit loop rather than
+# eframe's: eframe drops the Back button, hides suspend and resume from the
+# application, and raises the on-screen keyboard only for egui's own text
+# fields. See `src/backend/mobile_host.rs` and docs/mobile.md.
+mobile = ["egui-backend", "dep:egui-winit", "dep:egui-wgpu", "dep:winit", "dep:pollster", "dep:jni", "dep:libc"]
+# Native open, save and message dialogs over `rfd`: the Windows and macOS
+# system dialogs, and on Linux the XDG desktop portal (no GTK at build time;
+# a portal backend, and zenity for message boxes, at runtime). Off by default,
+# like the tray. Without it `Command::OpenFile` and friends answer "cancelled".
+dialogs = ["dep:rfd", "dep:pollster"]
+# System notifications on the desktop over `notify-rust`: a toast on Windows,
+# Notification Center on macOS, the freedesktop service on Linux (over zbus,
+# no C library). Off by default. Android needs none of it; it posts through
+# `NotificationManager` whenever the `mobile` feature runs there.
+notifications = ["dep:notify-rust"]
 
 [[example]]
 name = "hello"
@@ -90,12 +106,20 @@ path = "examples/chat_agpu.rs"
 required-features = ["agpu-backend"]
 
 [dependencies]
+# The agent token (`agent::AgentAuth::generate`): 256 bits from the OS.
+# Already in the default build through eframe's `ahash`.
+getrandom = "0.3"
 # GUI
 egui = { version = "0.31", optional = true }
 eframe = { version = "0.31", optional = true, default-features = false, features = [
     "default_fonts",
     "wgpu",
 ] }
+
+# Mobile host. The same versions eframe 0.31 uses, so there is one egui,
+# one winit and one wgpu in the build.
+egui-winit = { version = "0.31", optional = true, default-features = false }
+egui-wgpu = { version = "0.31", optional = true, default-features = false, features = ["winit"] }
 
 # GPU backend (agpu)
 agpu = { package = "aga", version = "2.0.0", path = "agpu", optional = true }
@@ -136,6 +160,16 @@ proptest = "1"
 name = "core_benches"
 harness = false
 
+# The system clipboard on the desktop. Already in every desktop build through
+# eframe's own clipboard; named here so `Command::ReadClipboard` can read it,
+# which egui has no call for. Text only. Android reads its clipboard over JNI.
+# And native dialogs, which no phone has in this form.
+[target.'cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))'.dependencies]
+arboard = { version = "3", optional = true, default-features = false }
+rfd = { version = "0.17", optional = true }
+# 4.15: later releases need Rust 1.89, past this crate's 1.85.
+notify-rust = { version = "~4.15", optional = true }
+
 # On Linux, winit needs to be told which display server to talk to. `eframe`
 # is pulled in with `default-features = false` to keep glow and the default
 # http loaders out, and that takes `x11` and `wayland` with it — so the crate
@@ -152,3 +186,15 @@ winit = { version = "0.30", optional = true, features = ["x11", "wayland"] }
 # `tray-icon` publishes a StatusNotifierItem through libappindicator, which
 # needs a GTK main loop of its own. Windows and macOS need nothing extra.
 gtk = { version = "0.18", optional = true }
+
+# Android starts a native activity through `android-activity`, which winit
+# reaches only when told which kind of activity it is. Without this winit does
+# not compile for Android at all.
+[target.'cfg(target_os = "android")'.dependencies]
+winit = { version = "0.30", optional = true, features = ["android-native-activity"] }
+egui-winit = { version = "0.31", optional = true, default-features = false, features = ["android-native-activity"] }
+# The safe area lives in Java's `WindowInsets`, which a native activity is not
+# told about. The version android-activity already depends on.
+jni = { version = "0.22", optional = true }
+# To recognise the emulator, whose Vulkan driver takes a second a frame.
+libc = { version = "0.2", optional = true }

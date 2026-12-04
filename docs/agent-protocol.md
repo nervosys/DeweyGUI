@@ -11,12 +11,38 @@ fails the build.
 ## Transport
 
 Messages are exchanged as **JSON Lines** — one JSON object per line, delimited
-by `\n`. Two transport options are available:
+by `\n`. Three transport options are available:
 
 | Transport    | Feature flag   | Description                                                                             |
 | ------------ | -------------- | --------------------------------------------------------------------------------------- |
 | stdin/stdout | (always)       | Default. Agent writes requests to the application's stdin, reads responses from stdout. |
+| TCP          | (always)       | `Program::with_agent_tcp`: one connection per agent while the window is open.           |
 | WebSocket    | `ws-transport` | Optional. Bidirectional over a single WebSocket connection.                             |
+
+## Authentication
+
+stdin and stdout need none: only the process that started the application can
+write to them. A network transport is different. On a desktop, loopback is
+reachable by every local process, and on Android by every other application
+on the device, so an open agent port lets any of them read the screen and
+press buttons. With a token set (`Program::with_agent_auth` for TCP,
+`WsTransport::with_auth`), the first line on a connection must be
+
+```json
+{"auth": "<token>"}
+```
+
+sent within 5 seconds. The answer is `{"auth":"ok"}`, and the protocol below
+follows unchanged. Anything else — a wrong token, a request instead of the
+handshake, a line too long, silence — is answered `{"auth":"denied"}` and the
+connection is closed before any request reaches the application. One attempt
+per connection.
+
+`AgentAuth::generate()` makes a 256-bit token, written as 64 hex digits. Give
+it to the agent out of band: the terminal that started the application, or a
+file only its user can read. It never appears in the UI tree, a screenshot or
+a log. Without a token a TCP listener serves whoever connects, and logs a
+warning saying so.
 
 ## Framing
 
@@ -342,6 +368,30 @@ presses.
 Changes the window the interface is laid out against, so the next `get_tree`
 describes the new layout and `validate` measures `offscreen_widget` against the
 new bounds. This is how a responsive layout is tested without opening a window.
+
+#### Mobile
+
+```json
+{"type": "inject_event", "event": {"kind": "mobile", "event": "back"}}
+```
+
+What a phone does that a desktop has no event for. `event` is one of `back`
+(the system Back button or gesture), `suspend` (sent to the background),
+`resume` (brought back) and `low_memory`; anything else is an error. It reaches
+`Model::handle_mobile` exactly as the phone's own event would, on any host —
+the headless driver included, so an application's Back handling is tested
+without a phone.
+
+The reply's `data` says what happened: `consumed` is whether the application
+handled it, and `running` whether it is still running. Back that the
+application does not consume ends it, as Back on the first screen of an
+Android application does, so `{"consumed": false, "running": false}` is the
+last reply that session will get.
+
+On a phone the protocol is served over TCP (`Program::with_agent_tcp`), and an
+agent on the development machine reaches it through `adb forward tcp:7878
+tcp:7878`. Every other application on the device can reach it too; see
+[Authentication](#authentication) and [mobile.md](mobile.md).
 
 ### subscribe
 
