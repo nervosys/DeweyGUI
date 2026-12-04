@@ -76,6 +76,8 @@
 //! | `backend`   | egui/eframe (wgpu) + test backend                |
 //! | `focus`     | Tab navigation focus management                  |
 //! | `overlay`   | Modal/dialog overlay stack                       |
+//! | `clipboard` | Copy and paste, per platform                     |
+//! | `dialog`    | Open, save and message dialogs                   |
 //! | `theme`     | Token-based theming with dark/light presets       |
 //! | `util`      | Fuzzy matching, undo/redo, state persistence     |
 
@@ -90,6 +92,7 @@ pub mod drag;
 // Re-export derive macro
 #[cfg(feature = "derive")]
 pub use dewey_derive::Widget;
+pub mod clipboard;
 pub mod dialog;
 pub mod error;
 pub mod event;
@@ -98,6 +101,7 @@ pub mod gpu;
 pub mod i18n;
 pub mod layout;
 pub mod memory;
+pub mod mobile;
 pub mod ontology;
 pub mod overlay;
 pub mod paint;
@@ -138,7 +142,7 @@ pub mod prelude {
     #[cfg(feature = "egui-backend")]
     pub use crate::runtime::Program;
     pub use crate::runtime::{
-        CancellationToken, Command, Frame, Model, OntologyMode, ProgramOptions,
+        CancellationToken, Command, Frame, Model, MsgSender, OntologyMode, ProgramOptions,
     };
     pub use crate::theme::{Theme, ThemeToken, ThemeWatcher};
     pub use crate::widget::*;

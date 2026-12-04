@@ -32,7 +32,10 @@ that enables AI agents to discover, inspect, and control GUI applications.
 3. `Model::update` processes each `Msg`, mutating state and optionally returning a `Command`.
 4. `Model::view` renders the current state into a `Frame` using `Widget::render` calls.
 5. The `Painter` trait translates abstract render ops into backend-specific drawing.
-6. `Command::Task` spawns asynchronous work that can feed results back as messages.
+6. `Command::Task`, `Command::Stream` and `Program::sender` run work on other
+   threads. What they post waits in an inbox and reaches `Model::update` at
+   the start of the next frame; posting wakes an idle window
+   (`runtime/tasks.rs`, shared by every host).
 
 ## Module Map
 
@@ -54,7 +57,8 @@ that enables AI agents to discover, inspect, and control GUI applications.
 | `theme`     | `src/theme.rs`     | Token-based theming, ThemeWatcher, JSON I/O                                                 |
 | `i18n`      | `src/i18n.rs`      | Internationalization, MessageCatalog, locale fallback                                       |
 | `plugin`    | `src/plugin.rs`    | Plugin trait, PluginRegistry, PluginContext                                                 |
-| `dialog`    | `src/dialog.rs`    | Native file/message dialogs (DialogBackend trait)                                           |
+| `dialog`    | `src/dialog.rs`    | Open, save and message dialogs: `DialogBackend`, and `rfd` behind `dialogs`                 |
+| `clipboard` | `src/clipboard.rs` | Copy and paste: `ClipboardBackend`, the system, in-memory and Android clipboards            |
 | `gpu`       | `src/gpu.rs`       | GPU-accelerated canvas, RenderBatch, quad merging                                           |
 | `memory`    | `src/memory.rs`    | Arena allocator, VecPool, InlineString                                                      |
 | `profiling` | `src/profiling.rs` | Profiler, FrameProfile, FPS tracking                                                        |
