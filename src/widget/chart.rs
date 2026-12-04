@@ -443,9 +443,9 @@ impl Chart {
             }
 
             // Data points
-            for i in 0..n {
+            for (i, value) in s.values.iter().enumerate() {
                 let x = area.x + (i as f64 / (n - 1) as f64) as f32 * area.width;
-                let y = area.bottom() - ((s.values[i] - min_val) / range) as f32 * area.height;
+                let y = area.bottom() - ((value - min_val) / range) as f32 * area.height;
                 frame.painter().fill_circle(Position::new(x, y), 3.0, color);
             }
         }

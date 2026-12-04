@@ -9,7 +9,8 @@ use crate::widget::StatefulWidget;
 ///
 /// Both backends report a wheel turn in notches rather than pixels, so this
 /// is the conversion. Named because it is a decision, not a fact.
-const LINE_HEIGHT: f32 = 24.0;
+/// Touch scrolling divides finger travel by it, so content follows the finger.
+pub const LINE_HEIGHT: f32 = 24.0;
 
 /// Scroll state.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
