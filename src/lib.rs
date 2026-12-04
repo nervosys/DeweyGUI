@@ -79,6 +79,7 @@
 //! | `clipboard` | Copy and paste, per platform                     |
 //! | `dialog`    | Open, save and message dialogs                   |
 //! | `notification` | System notifications, per platform            |
+//! | `deep_link` | Links with the application's own scheme          |
 //! | `theme`     | Token-based theming with dark/light presets       |
 //! | `util`      | Fuzzy matching, undo/redo, state persistence     |
 
@@ -88,6 +89,7 @@ pub mod agent;
 pub mod animation;
 pub mod backend;
 pub mod core;
+pub mod deep_link;
 pub mod drag;
 
 // Re-export derive macro

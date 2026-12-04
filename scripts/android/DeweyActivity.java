@@ -4,9 +4,10 @@
 // NativeActivity loads the native library and runs android_main; it is all a
 // Dewey application needs but one callback. Android hands a running activity
 // each new intent through onNewIntent, and NativeActivity drops it: a tap on
-// a notification brought the application forward and never told it which.
-// This passes the intent to the library, which registers deweyIntent when it
-// starts (src/backend/mobile_host.rs, android_taps).
+// a notification brought the application forward and never told it which,
+// and a deep link was lost. This passes the intent to the library, which
+// registers deweyIntent when it starts (src/backend/mobile_host.rs,
+// android_intents).
 package ai.nervosys.dewey;
 
 import android.app.NativeActivity;

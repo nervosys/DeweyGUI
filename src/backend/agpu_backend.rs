@@ -431,6 +431,19 @@ impl<M: Model + 'static> AgpuProgram<M> {
         self
     }
 
+    /// The same as [`Program::on_deep_link`](crate::runtime::Program::on_deep_link).
+    pub fn on_deep_link<S: Into<String>>(
+        self,
+        schemes: impl IntoIterator<Item = S>,
+        handler: impl Fn(String) -> M::Msg + Send + Sync + 'static,
+    ) -> Self {
+        self.inbox.set_link_handler(
+            schemes.into_iter().map(Into::into).collect(),
+            Arc::new(handler),
+        );
+        self
+    }
+
     /// Override the default program options.
     pub fn with_options(mut self, options: ProgramOptions) -> Self {
         self.options = options;
@@ -589,6 +602,7 @@ impl<M: Model + 'static> RunningApp<M> {
         let wake = Arc::clone(&window);
         inbox.set_waker(move || wake.request_redraw());
         inbox.provide(crate::runtime::Services::native(model.title()));
+        inbox.post_launch_link(std::env::args_os().skip(1));
 
         // Create wgpu instance with preferred backend
         let backends = backend.to_backends();

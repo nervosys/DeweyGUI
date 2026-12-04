@@ -21,6 +21,7 @@ another. It needs a library with `crate-type = ["cdylib", "rlib"]` that calls
     min_sdk = 26            # optional
     target_sdk = 36         # optional
     permissions = ["POST_NOTIFICATIONS"]   # optional; android.permission.*
+    deep_links = ["notes"]  # optional; notes://... opens the application
 
 Android needs the SDK (platform-tools, build-tools, a platform) and the NDK,
 found from ANDROID_HOME / ANDROID_NDK_HOME or the usual install locations, and
@@ -29,8 +30,9 @@ found from ANDROID_HOME / ANDROID_NDK_HOME or the usual install locations, and
 With a JDK (javac on PATH or under JAVA_HOME), the activity is
 `scripts/android/DeweyActivity.java`: NativeActivity plus the one callback it
 drops, so a tap on a notification reaches an application that is already
-running. Without one it is the platform's NativeActivity, and such a tap only
-brings the application forward. Nothing else differs.
+running, and so does a deep link. Without one it is the platform's
+NativeActivity: such a tap only brings the application forward, and a deep
+link reaches it only if it starts the application. Nothing else differs.
 
 `--agent` builds with the application's `agent` feature, grants INTERNET (no
 socket opens on Android without it) and forwards port 7878 from this machine to
@@ -237,6 +239,9 @@ def crate_info(manifest: Path) -> dict:
             p if "." in p else "android.permission." + p
             for p in mobile.get("permissions", [])
         ],
+        # URL schemes Android sends to the application as deep links. The
+        # application lists the same ones in `Program::on_deep_link`.
+        "deep_links": [deep_link_scheme(s) for s in mobile.get("deep_links", [])],
         "min_sdk": int(mobile.get("min_sdk", 26)),
         # Pinned rather than "the newest platform installed": a preview SDK
         # changes behaviour (predictive back did), and the target is a promise
@@ -245,6 +250,24 @@ def crate_info(manifest: Path) -> dict:
         "version": package["version"],
         "target_dir": Path(meta["target_directory"]),
     }
+
+
+def deep_link_scheme(scheme: str) -> str:
+    # Android compares schemes case-sensitively and expects lower case.
+    if not re.fullmatch(r"[a-z][a-z0-9+.-]*", scheme):
+        fail(f"deep_links: {scheme!r} is not a lower-case URL scheme (notes, x-notes, notes+v1)")
+    if scheme in ("http", "https", "dewey-notification"):
+        fail(f"deep_links: {scheme!r} is not the application's own scheme")
+    return scheme
+
+
+DEEP_LINK_FILTER = """            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="{scheme}" />
+            </intent-filter>
+"""
 
 
 MANIFEST = """<?xml version="1.0" encoding="utf-8"?>
@@ -268,10 +291,15 @@ MANIFEST = """<?xml version="1.0" encoding="utf-8"?>
              library and calls its android_main, or DeweyActivity, which is
              NativeActivity plus onNewIntent. No Gradle.
              configChanges keeps rotation and a keyboard appearing from
-             destroying the activity, which would restart the application. -->
+             destroying the activity, which would restart the application.
+             singleTask: a link from another application, or a tap on a
+             notification, goes to the one running activity (onNewIntent)
+             rather than starting a second, which android-activity cannot
+             host in the same process. -->
         <activity
             android:name="{activity}"
             android:exported="true"
+            android:launchMode="singleTask"
             android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
             android:windowSoftInputMode="adjustResize"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density">
@@ -280,7 +308,7 @@ MANIFEST = """<?xml version="1.0" encoding="utf-8"?>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-        </activity>
+{deep_link_filters}        </activity>
     </application>
 </manifest>
 """
@@ -372,7 +400,12 @@ def android_build(args) -> tuple[Path, dict, Sdk]:
     dex = build_activity(sdk, out, info["min_sdk"])
     info["activity"] = DEWEY_ACTIVITY if dex else NATIVE_ACTIVITY
     (out / "AndroidManifest.xml").write_text(
-        MANIFEST.format(permissions=permissions, has_code="true" if dex else "false", **info),
+        MANIFEST.format(
+            permissions=permissions,
+            has_code="true" if dex else "false",
+            deep_link_filters="".join(DEEP_LINK_FILTER.format(scheme=s) for s in info["deep_links"]),
+            **info,
+        ),
         encoding="utf-8",
     )
 

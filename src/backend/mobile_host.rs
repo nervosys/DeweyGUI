@@ -170,10 +170,10 @@ impl<M: Model + 'static> Program<M> {
                 next_id: std::sync::atomic::AtomicI32::new(1),
             }),
         });
-        // Taps on notifications: the one that started this process, and
-        // later ones while it runs.
+        // Taps on notifications and deep links: the one that started this
+        // process, and later ones while it runs.
         #[cfg(target_os = "android")]
-        android_taps::install(&android_app, self.inbox.taps());
+        android_intents::install(&android_app, self.inbox.taps(), self.inbox.links());
 
         let title = self.model.title().to_string();
         let size = (self.options.width, self.options.height);
@@ -627,7 +627,7 @@ impl AndroidNotifications {
 
 #[cfg(target_os = "android")]
 impl crate::notification::NotificationBackend for AndroidNotifications {
-    // Taps come through `android_taps`, which hears of them whether or not
+    // Taps come through `android_intents`, which hears of them whether or not
     // this process posted the notification.
     fn notify(
         &self,
@@ -856,7 +856,7 @@ impl crate::notification::NotificationBackend for AndroidNotifications {
                 // whether two pending intents are the same one, so a tag in
                 // an extra could come back as an older notification's).
                 if let Some(tag) = &notification.tag {
-                    let uri = android_taps::tag_uri(env, tag)?;
+                    let uri = android_intents::tag_uri(env, tag)?;
                     env.call_method(
                         &launch,
                         jni_str!("setData"),
@@ -937,8 +937,13 @@ impl crate::notification::NotificationBackend for AndroidNotifications {
     }
 }
 
-/// Taps on notifications, from Android to the application's
-/// `on_notification_tap`.
+/// Taps on notifications and deep links, from Android to the application's
+/// `on_notification_tap` and `on_deep_link`.
+///
+/// Both are read from the intent that started the activity, once, and from
+/// each later one `DeweyActivity` passes on from `onNewIntent`. A deep link
+/// is a `VIEW` intent whose data has one of the application's schemes; the
+/// manifest's intent filters, from `deep_links = [...]`, decide which.
 ///
 /// A tagged notification opens the application with an intent whose data is
 /// `dewey-notification:<tag>`. If the tap started the process, that intent is
@@ -950,11 +955,12 @@ impl crate::notification::NotificationBackend for AndroidNotifications {
 /// `onNewIntent` that passes the intent to a native method, registered here.
 /// With the plain `NativeActivity` (no JDK when the APK was built), a tap
 /// that starts the application still arrives; one on a running application
-/// only brings it forward.
+/// only brings it forward, and a deep link to a running application is lost.
 #[cfg(target_os = "android")]
-mod android_taps {
+mod android_intents {
     use super::AndroidApp;
     use crate::notification::NotificationTaps;
+    use crate::runtime::LinkSink;
     use jni::objects::{JObject, JString, JValue};
     use jni::{jni_sig, jni_str};
     use std::sync::Mutex;
@@ -962,8 +968,20 @@ mod android_taps {
     /// The scheme of the data a tagged notification's intent carries.
     const SCHEME: &str = "dewey-notification";
 
+    /// `Intent.ACTION_VIEW`, what a deep link is sent as.
+    const ACTION_VIEW: &str = "android.intent.action.VIEW";
+
     /// Where `deweyIntent` reports, set once the application starts.
     static TAPS: Mutex<Option<NotificationTaps>> = Mutex::new(None);
+    static LINKS: Mutex<Option<LinkSink>> = Mutex::new(None);
+
+    /// What an intent brought.
+    enum Arrived {
+        /// A tap on the notification with this tag.
+        Tap(String),
+        /// A deep link: the whole URI.
+        Link(String),
+    }
 
     /// `dewey-notification:<tag>`, the tag escaped.
     pub(super) fn tag_uri<'local>(
@@ -990,12 +1008,17 @@ mod android_taps {
         .l()
     }
 
-    /// The tag `intent` carries, if a notification's tap sent it — taken out
-    /// of the intent, so the activity's intent is not read as a second tap.
-    fn take_tag(
-        env: &mut jni::Env<'_>,
-        intent: &JObject<'_>,
-    ) -> jni::errors::Result<Option<String>> {
+    /// A Java string as a Rust one; `None` for null.
+    fn string(env: &mut jni::Env<'_>, s: JObject<'_>) -> jni::errors::Result<Option<String>> {
+        if s.is_null() {
+            return Ok(None);
+        }
+        Ok(Some(env.cast_local::<JString>(s)?.try_to_string(env)?))
+    }
+
+    /// The tap or link `intent` carries, if it carries one — taken out of
+    /// the intent, so the activity's intent is not read a second time.
+    fn take(env: &mut jni::Env<'_>, intent: &JObject<'_>) -> jni::errors::Result<Option<Arrived>> {
         if intent.is_null() {
             return Ok(None);
         }
@@ -1018,36 +1041,69 @@ mod android_taps {
                 &[],
             )?
             .l()?;
-        if scheme.is_null() || env.cast_local::<JString>(scheme)?.try_to_string(env)? != SCHEME {
+        let arrived = if string(env, scheme)?.as_deref() == Some(SCHEME) {
+            // Decoded, as the tag was before `tag_uri` escaped it.
+            let tag = env
+                .call_method(
+                    &data,
+                    jni_str!("getSchemeSpecificPart"),
+                    jni_sig!("()Ljava/lang/String;"),
+                    &[],
+                )?
+                .l()?;
+            string(env, tag)?.map(Arrived::Tap)
+        } else {
+            let action = env
+                .call_method(
+                    intent,
+                    jni_str!("getAction"),
+                    jni_sig!("()Ljava/lang/String;"),
+                    &[],
+                )?
+                .l()?;
+            if string(env, action)?.as_deref() == Some(ACTION_VIEW) {
+                // As sent, not decoded: the application parses it.
+                let url = env
+                    .call_method(
+                        &data,
+                        jni_str!("toString"),
+                        jni_sig!("()Ljava/lang/String;"),
+                        &[],
+                    )?
+                    .l()?;
+                string(env, url)?.map(Arrived::Link)
+            } else {
+                None
+            }
+        };
+        if arrived.is_none() {
             return Ok(None);
         }
-        // Decoded, as the tag was before `tag_uri` escaped it.
-        let tag = env
-            .call_method(
-                &data,
-                jni_str!("getSchemeSpecificPart"),
-                jni_sig!("()Ljava/lang/String;"),
-                &[],
-            )?
-            .l()?;
-        if tag.is_null() {
-            return Ok(None);
-        }
-        let tag = env.cast_local::<JString>(tag)?.try_to_string(env)?;
         env.call_method(
             intent,
             jni_str!("setData"),
             jni_sig!("(Landroid/net/Uri;)Landroid/content/Intent;"),
             &[JValue::Object(&JObject::null())],
         )?;
-        Ok(Some(tag))
+        Ok(arrived)
     }
 
-    fn report(tag: String) {
-        let taps = TAPS.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        match taps {
-            Some(taps) => taps.tapped(tag),
-            None => log::warn!("a notification was tapped before the application started"),
+    fn report(arrived: Arrived) {
+        match arrived {
+            Arrived::Tap(tag) => {
+                let taps = TAPS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                match taps {
+                    Some(taps) => taps.tapped(tag),
+                    None => log::warn!("a notification was tapped before the application started"),
+                }
+            }
+            Arrived::Link(url) => {
+                let links = LINKS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                match links {
+                    Some(links) => links(url),
+                    None => log::warn!("a deep link arrived before the application started"),
+                }
+            }
         }
     }
 
@@ -1059,23 +1115,24 @@ mod android_taps {
         intent: JObject<'local>,
     ) {
         env.with_env(|env| -> jni::errors::Result<()> {
-            if let Some(tag) = take_tag(env, &intent)? {
-                report(tag);
+            if let Some(arrived) = take(env, &intent)? {
+                report(arrived);
             }
             Ok(())
         })
         .resolve::<jni::errors::LogErrorAndDefault>()
     }
 
-    /// Report taps to `taps`: the one in the intent that started the
-    /// activity, now, and later ones as they come, if the activity is
-    /// `DeweyActivity`.
-    pub(super) fn install(app: &AndroidApp, taps: NotificationTaps) {
+    /// Report taps to `taps` and links to `links`: the one in the intent
+    /// that started the activity, now, and later ones as they come, if the
+    /// activity is `DeweyActivity`.
+    pub(super) fn install(app: &AndroidApp, taps: NotificationTaps, links: LinkSink) {
         *TAPS.lock().unwrap_or_else(|e| e.into_inner()) = Some(taps);
+        *LINKS.lock().unwrap_or_else(|e| e.into_inner()) = Some(links);
 
         // SAFETY: as in `android_window_insets`.
         let vm = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast()) };
-        let result = vm.attach_current_thread(|env| -> jni::errors::Result<Option<String>> {
+        let result = vm.attach_current_thread(|env| -> jni::errors::Result<Option<Arrived>> {
             let activity = unsafe { JObject::from_raw(env, app.activity_as_ptr().cast()) };
             let class = env.get_object_class(&activity)?;
             // SAFETY: `dewey_intent` takes (env, this, Intent) and returns
@@ -1089,11 +1146,11 @@ mod android_taps {
             }];
             // SAFETY: the method table above is valid for the call.
             match unsafe { env.register_native_methods(&class, &methods) } {
-                Ok(()) => log::debug!("notification taps: DeweyActivity"),
+                Ok(()) => log::debug!("notification taps and deep links: DeweyActivity"),
                 Err(e) => log::info!(
-                    "the activity is not DeweyActivity ({e}): a tap on a notification while \
-                     the application runs only brings it forward. scripts/mobile.py builds \
-                     DeweyActivity when it finds a JDK."
+                    "the activity is not DeweyActivity ({e}): while the application runs, a \
+                     tap on a notification only brings it forward and a deep link is lost. \
+                     scripts/mobile.py builds DeweyActivity when it finds a JDK."
                 ),
             }
             let intent = env
@@ -1104,10 +1161,10 @@ mod android_taps {
                     &[],
                 )?
                 .l()?;
-            take_tag(env, &intent)
+            take(env, &intent)
         });
         match result {
-            Ok(Some(tag)) => report(tag),
+            Ok(Some(arrived)) => report(arrived),
             Ok(None) => {}
             Err(e) => log::warn!("could not read the intent that started the activity: {e}"),
         }

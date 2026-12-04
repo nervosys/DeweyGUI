@@ -19,6 +19,9 @@
 //!   locked screen shows only "Reminder". Android 13 and later ask for
 //!   permission the first time, and drop that one; Remind again once it is
 //!   allowed.
+//! - **Deep links.** `dewey-notes://note/3` opens note 3, from a page in a
+//!   browser, another application, or
+//!   `adb shell am start -a android.intent.action.VIEW -d dewey-notes://note/3`.
 //!
 //! And an agent can drive all of it: build with `--features agent` and
 //! `adb forward tcp:7878 tcp:7878`, then speak the protocol to port 7878.
@@ -77,6 +80,8 @@ pub enum Msg {
     Remind,
     /// The notification with this tag was tapped.
     Reminded(String),
+    /// A deep link with the application's scheme, `dewey-notes://note/<id>`.
+    Linked(String),
     Mobile(MobileEvent),
 }
 
@@ -140,9 +145,19 @@ impl Model for Notes {
             }
             Msg::Reminded(tag) => {
                 let id = tag.strip_prefix("note-").and_then(|id| id.parse().ok());
-                if let Some(i) = id.and_then(|id: u32| self.ids.iter().position(|&n| n == id)) {
-                    self.open = Some(i);
+                self.open_id(id);
+            }
+            Msg::Linked(url) => {
+                // From outside the application: anything that is not a note
+                // it has is ignored.
+                let id = url
+                    .strip_prefix(LINK_SCHEME)
+                    .and_then(|rest| rest.strip_prefix("://note/"))
+                    .and_then(|id| id.trim_end_matches('/').parse().ok());
+                if id.is_none() {
+                    log::info!("not a link to a note: {url}");
                 }
+                self.open_id(id);
             }
             Msg::Mobile(MobileEvent::Suspended) => self.suspended += 1,
             Msg::Mobile(MobileEvent::Resumed) => self.resumed += 1,
@@ -188,6 +203,13 @@ impl Model for Notes {
 }
 
 impl Notes {
+    /// Open the note with this id, if there is one.
+    fn open_id(&mut self, id: Option<u32>) {
+        if let Some(i) = id.and_then(|id| self.ids.iter().position(|&n| n == id)) {
+            self.open = Some(i);
+        }
+    }
+
     fn header(&self, title: String, area: Rect, frame: &mut Frame<'_>) {
         let rows = area.rows_of(&[28.0, 18.0]);
         Label::new(title)
@@ -292,6 +314,10 @@ fn tag(id: u32) -> String {
 
 /// Run the application. The desktop and iOS call this from `main`; Android
 /// from the `android_main` below.
+/// The scheme of this application's links. Also in Cargo.toml's
+/// `deep_links`, which is what Android is told.
+pub const LINK_SCHEME: &str = "dewey-notes";
+
 pub fn run(options: MobileOptions) {
     #[cfg(target_os = "android")]
     android_logger::init_once(
@@ -307,7 +333,8 @@ pub fn run(options: MobileOptions) {
             height: 780.0,
             ..ProgramOptions::default()
         })
-        .on_notification_tap(Msg::Reminded);
+        .on_notification_tap(Msg::Reminded)
+        .on_deep_link([LINK_SCHEME], Msg::Linked);
     // An agent on the development machine reaches a device through
     // `adb forward tcp:7878 tcp:7878`. Off unless asked for: anything that
     // can reach the port can operate the application.

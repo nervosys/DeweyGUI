@@ -423,6 +423,22 @@ mod notifications {
     }
 
     #[test]
+    fn a_deep_link_reaches_update_only_with_a_scheme_the_application_lists() {
+        let mut d = HeadlessDriver::new(Chats::default(), 200.0, 100.0)
+            .on_deep_link(["chat"], |url: String| {
+                ChatMsg::Open(url.trim_start_matches("chat:").to_string())
+            });
+        assert!(d.open_deep_link("chat:c7f3a1"));
+        assert_eq!(d.model().open.as_deref(), Some("c7f3a1"));
+        assert!(!d.open_deep_link("https://example.com/chat:other"));
+        assert_eq!(d.model().open.as_deref(), Some("c7f3a1"));
+
+        let mut without = HeadlessDriver::new(Chats::default(), 200.0, 100.0);
+        assert!(!without.open_deep_link("chat:c7f3a1"));
+        assert_eq!(without.model().open, None);
+    }
+
+    #[test]
     fn a_tap_a_backend_reports_reaches_the_window_s_update() {
         let program = Program::new(Chats::default())
             .with_options(ProgramOptions {

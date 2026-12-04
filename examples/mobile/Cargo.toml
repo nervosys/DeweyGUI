@@ -44,3 +44,6 @@ label = "Dewey Notes"
 # Remind posts a notification, which Android 13 and later allow only with
 # this declared and granted.
 permissions = ["POST_NOTIFICATIONS"]
+# dewey-notes://note/3 opens note 3. The same scheme as LINK_SCHEME in
+# src/lib.rs, which is what the application accepts.
+deep_links = ["dewey-notes"]

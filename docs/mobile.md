@@ -231,7 +231,7 @@ feature by feature:
 | File and message dialogs | Desktop only (`dialogs` feature); **none on phones** — the Android picker answers through an activity result a native activity cannot receive yet | Plugin |
 | Clipboard | Desktop and Android (text; Android exercised on the emulator); **none on iOS** | Plugin |
 | Notifications | Desktop (`notifications` feature) and Android, which asks for `POST_NOTIFICATIONS` on first use. Tags replace, cancel and report taps to `update` on Android and Linux, not on Windows or macOS; lock-screen privacy on Android. **None on iOS**; no action buttons | Plugin |
-| Deep links / URL schemes | **No** | Plugin |
+| Deep links / URL schemes | `Program::on_deep_link`. Android (emulator verified, running and cold); Windows and Linux when started with the link, the scheme registered by hand and **no forwarding to a running instance**; **none on macOS or iOS** | Plugin |
 | Biometric prompt (Android `BiometricPrompt`) | **No** | Plugin |
 | JNI access for other crates | `ndk_context` is initialised (JavaVM, Application); `MobileOptions::android_app` is public | Plugin API |
 | Background work posting to the UI | Yes: `Command::Task`/`Stream` run on threads, `Program::sender` for long-lived workers | Async commands, events |
@@ -241,7 +241,8 @@ feature by feature:
 So Dewey is not yet a complete Tauri 2 replacement. It covers what a phone
 application's *interface* needs, on Android today. The bolded rows are what
 remains for the rest: packaging (AAB, IPA, desktop installers, signing for
-stores), the platform services Tauri ships as plugins (deep links, an
+stores), the platform services Tauri ships as plugins (desktop deep-link
+registration and single-instance forwarding, deep links on Apple platforms, an
 updater, dialogs on phones, the iOS clipboard and notifications), real
 multiple windows, and an iOS run on real hardware.
 
@@ -299,3 +300,62 @@ Exercised on the emulator (API 36), driven over the agent protocol:
 Android logs a tap's intent as `dat=dewey-notification:`, without the tag,
 but keeps the tag in its notification records (`dumpsys notification`) for
 as long as the notification shows.
+
+### Deep links
+
+An application names the schemes it takes and what a link means:
+
+```rust
+Program::new(Notes::default()).on_deep_link(["dewey-notes"], Msg::Linked)
+```
+
+`Msg::Linked(url)` gets the whole URL, as sent. A web page can send one, so
+check it before acting on it: the example opens `dewey-notes://note/3` only
+if it has a note 3, and logs anything else.
+
+**Android.** The package metadata lists the same schemes,
+
+```toml
+[package.metadata.dewey.mobile]
+deep_links = ["dewey-notes"]
+```
+
+and `scripts/mobile.py` gives the activity a `VIEW` intent filter for each
+(`BROWSABLE`, so a page in a browser can open it). The link arrives through
+the same two doors as a tap on a notification: the intent that starts the
+application, or `DeweyActivity.onNewIntent` while it runs. The activity is
+`singleTask`. Without that, a link sent while the application is in the
+background starts a second activity in its task, and android-activity cannot
+host two.
+
+Exercised on the emulator (API 36) with
+`am start -a android.intent.action.VIEW -d dewey-notes://note/N`, the model
+read over the agent protocol:
+
+- **Running, in front.** Note 2 opened in the same process.
+- **Running, behind the home screen.** The task came forward, and note 5
+  opened in the same process. The task held one activity.
+- **Not a note.** `dewey-notes://settings` changed nothing and was logged.
+- **Not running.** Note 7 opened in a new process.
+
+**Windows and Linux** start the application with the link as an argument,
+and the host delivers the first argument with a listed scheme once the
+window opens. Nothing registers the scheme yet; an installer would. By hand:
+
+- **Windows:** under `HKEY_CURRENT_USER\Software\Classes\dewey-notes`, set the
+  default value to `URL:dewey-notes` and add an empty `URL Protocol` value.
+  Then, under `shell\open\command` beneath it, set the default value to
+  `"C:\path	o
+otes.exe" "%1"`.
+- **Linux:** a `.desktop` file in `~/.local/share/applications` with
+  `Exec=/path/to/notes %u` and `MimeType=x-scheme-handler/dewey-notes;`,
+  then `xdg-mime default notes.desktop x-scheme-handler/dewey-notes`.
+
+Neither has been exercised: the argument parsing is unit-tested, but no OS
+has launched a Dewey application from a link. A link that arrives while the
+application is already open starts a **second instance**, which gets the
+link. Forwarding it to the first, as Tauri's single-instance plugin does, is
+not built.
+
+**macOS and iOS** send links as Apple events to the application delegate,
+which winit 0.30 does not pass on. They are not delivered.

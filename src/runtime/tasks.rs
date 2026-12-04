@@ -36,6 +36,17 @@ type Waker = Arc<dyn Fn() + Send + Sync>;
 /// into a message for `update`.
 pub(crate) type TapHandler<Msg> = Arc<dyn Fn(String) -> Msg + Send + Sync>;
 
+/// Where a host reports a deep link, from any thread: the whole URL.
+#[cfg_attr(not(all(feature = "mobile", target_os = "android")), allow(dead_code))]
+pub(crate) type LinkSink = Arc<dyn Fn(String) + Send + Sync>;
+
+/// The application's `on_deep_link`: the schemes it takes, and what a link
+/// with one of them means.
+struct LinkHandler<Msg> {
+    schemes: Vec<String>,
+    make: TapHandler<Msg>,
+}
+
 /// Messages waiting for the UI thread, from tasks and from [`MsgSender`]s.
 pub(crate) struct Inbox<Msg> {
     queue: Mutex<VecDeque<Msg>>,
@@ -59,6 +70,8 @@ pub(crate) struct Inbox<Msg> {
     notifications: Mutex<Option<Arc<dyn NotificationBackend>>>,
     /// The application's `on_notification_tap`, if it gave one.
     on_tap: Mutex<Option<TapHandler<Msg>>>,
+    /// The application's `on_deep_link`, if it gave one.
+    on_link: Mutex<Option<Arc<LinkHandler<Msg>>>>,
 }
 
 impl<Msg: Send + 'static> Inbox<Msg> {
@@ -73,6 +86,7 @@ impl<Msg: Send + 'static> Inbox<Msg> {
             dialogs: Mutex::new(None),
             notifications: Mutex::new(None),
             on_tap: Mutex::new(None),
+            on_link: Mutex::new(None),
         })
     }
 
@@ -110,6 +124,81 @@ impl<Msg: Send + 'static> Inbox<Msg> {
                 log::debug!("a notification was tapped and no on_notification_tap was given");
                 None
             }
+        }
+    }
+
+    /// Turn a deep link with one of `schemes` into this message.
+    pub(crate) fn set_link_handler(&self, schemes: Vec<String>, handler: TapHandler<Msg>) {
+        for scheme in &schemes {
+            if crate::deep_link::scheme(&format!("{scheme}:")).as_deref()
+                != Some(scheme.to_ascii_lowercase().as_str())
+            {
+                log::warn!("{scheme:?} is not a URL scheme: no link will have it");
+            }
+        }
+        *self.on_link.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(LinkHandler {
+            schemes,
+            make: handler,
+        }));
+    }
+
+    /// The message the link `url` means, if the application takes links with
+    /// its scheme.
+    pub(crate) fn link_message(&self, url: String) -> Option<Msg> {
+        let handler = self
+            .on_link
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        match handler {
+            Some(h) if crate::deep_link::has_scheme(&url, &h.schemes) => Some((h.make)(url)),
+            Some(h) => {
+                // On Android the manifest chose what to send; a link it let
+                // through and the application refuses means the two lists
+                // disagree.
+                log::warn!(
+                    "a deep link arrived with a scheme on_deep_link does not list ({:?}):                      dropped",
+                    h.schemes
+                );
+                None
+            }
+            None => {
+                log::debug!("a deep link arrived and no on_deep_link was given");
+                None
+            }
+        }
+    }
+
+    /// Where a host reports deep links: posted here as the application's
+    /// message. Holds the inbox weakly, as [`taps`](Self::taps) does.
+    #[cfg_attr(not(all(feature = "mobile", target_os = "android")), allow(dead_code))]
+    pub(crate) fn links(self: &Arc<Self>) -> LinkSink {
+        let inbox = Arc::downgrade(self);
+        Arc::new(move |url| {
+            if let Some(inbox) = inbox.upgrade() {
+                if let Some(msg) = inbox.link_message(url) {
+                    inbox.post(msg);
+                }
+            }
+        })
+    }
+
+    /// Deliver the link in `args` that the application was started to open,
+    /// if there is one: how Windows and Linux pass it. For the desktop
+    /// hosts, which call it with the process's arguments.
+    #[cfg_attr(
+        not(any(feature = "egui-backend", feature = "agpu-backend")),
+        allow(dead_code)
+    )]
+    pub(crate) fn post_launch_link(&self, args: impl IntoIterator<Item = std::ffi::OsString>) {
+        let handler = self
+            .on_link
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let Some(handler) = handler else { return };
+        if let Some(url) = crate::deep_link::from_args(args, &handler.schemes) {
+            self.post((handler.make)(url));
         }
     }
 
@@ -523,6 +612,48 @@ mod tests {
             "tasks never finished"
         );
         inbox.drain()
+    }
+
+    fn link_inbox() -> Arc<Inbox<u32>> {
+        let inbox = Inbox::<u32>::new();
+        // The message is the URL's length: enough to tell links apart.
+        inbox.set_link_handler(
+            vec!["notes".into()],
+            Arc::new(|url: String| url.len() as u32),
+        );
+        inbox
+    }
+
+    #[test]
+    fn a_link_from_another_thread_is_posted_only_with_a_listed_scheme() {
+        let inbox = link_inbox();
+        let links = inbox.links();
+        std::thread::spawn(move || {
+            links("NOTES://note/3".into());
+            links("https://example.com".into());
+        })
+        .join()
+        .unwrap();
+        assert_eq!(inbox.drain(), vec!["NOTES://note/3".len() as u32]);
+    }
+
+    #[test]
+    fn the_launch_link_is_the_argument_with_a_listed_scheme() {
+        let inbox = link_inbox();
+        inbox.post_launch_link(["--verbose".into(), "notes:3".into(), "notes:4".into()]);
+        assert_eq!(inbox.drain(), vec![7]);
+
+        let without = Inbox::<u32>::new();
+        without.post_launch_link(["notes:3".into()]);
+        assert!(without.drain().is_empty());
+    }
+
+    #[test]
+    fn a_link_after_the_application_has_gone_goes_nowhere() {
+        let inbox = link_inbox();
+        let links = inbox.links();
+        drop(inbox);
+        links("notes:3".into());
     }
 
     #[test]

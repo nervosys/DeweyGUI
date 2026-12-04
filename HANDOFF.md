@@ -24,8 +24,9 @@ over TCP, and `scripts/mobile.py` to build an APK without Gradle.
   default backend a wheel turn reported (0, 0) and two scrolls in one frame
   moved once. `backend_parity` now checks the first two.
 - **Not a complete Tauri 2 replacement yet.** No AAB or IPA, no desktop
-  installers or updater, no deep links, no dialogs on phones, nothing of
-  this on iOS, and no real multiple windows. docs/mobile.md has the table.
+  installers or updater, deep links only on Android (and partly on the
+  desktop), no dialogs on phones, nothing of this on iOS, and no real
+  multiple windows. docs/mobile.md has the table.
 - **Clipboard and dialogs** (branch `platform-services`, on top of
   `background-tasks`): commands carried out by the shared inbox, so every
   host agrees. Neither the real desktop clipboard nor a native dialog has
@@ -48,6 +49,14 @@ over TCP, and `scripts/mobile.py` to build an APK without Gradle.
   compiles (`cargo clippy --target x86_64-unknown-linux-gnu`) but has not
   run; Windows and macOS ignore tags, since `notify-rust` 4.15 offers no
   way to replace, close or hear a click there.
+- **Deep links** (branch `deep-links`, on top of `notification-tags`):
+  `Program::on_deep_link(schemes, f)`. Android reads `VIEW` intents through
+  the same `DeweyActivity` path as notification taps, and the activity is
+  now `singleTask`; running, backgrounded and cold links verified on the
+  emulator. Windows and Linux take the link from the launch argument, which
+  no OS has yet delivered in a test. Not built: registering the scheme on the
+  desktop, forwarding to a running instance, and macOS/iOS (winit 0.30 drops
+  Apple's URL events).
 - **Tasks run off the UI thread now** (branch `background-tasks`, on top of
   `mobile-backend`). They never did, on any host, whatever the docs said.
   `Command::Stream` and `Program::sender` are new; `HeadlessDriver` delivers

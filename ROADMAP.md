@@ -322,7 +322,13 @@ duration breaks every `match` on `Event`, so it waits for a major version.
 - [x] Notification tags: replace, cancel, and taps reaching `update`
       (Android, Linux, the headless driver); lock-screen privacy (Android)
 - [ ] Notification tags and taps on Windows and macOS, and action buttons
-- [ ] Desktop installers, an updater, deep links, dialogs on phones, the iOS
+- [x] Deep links: `Program::on_deep_link`; Android through a `VIEW` intent
+      filter from `deep_links = [...]`, running or cold (emulator verified);
+      Windows and Linux from the launch argument
+- [ ] Deep links: registering the scheme on Windows and Linux, forwarding a
+      link to the running instance, and macOS and iOS (Apple events winit
+      0.30 does not pass on)
+- [ ] Desktop installers, an updater, dialogs on phones, the iOS
       clipboard and notifications — the rest of what Tauri 2 ships as plugins
       (docs/mobile.md compares)
 

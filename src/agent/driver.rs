@@ -177,6 +177,35 @@ impl<M: Model + 'static> HeadlessDriver<M> {
         }
     }
 
+    /// The same as [`Program::on_deep_link`](crate::runtime::Program::on_deep_link).
+    pub fn on_deep_link<S: Into<String>>(
+        self,
+        schemes: impl IntoIterator<Item = S>,
+        handler: impl Fn(String) -> M::Msg + Send + Sync + 'static,
+    ) -> Self {
+        self.inbox.set_link_handler(
+            schemes.into_iter().map(Into::into).collect(),
+            std::sync::Arc::new(handler),
+        );
+        self
+    }
+
+    /// Open `url` as the platform would hand it over: the message
+    /// [`on_deep_link`](Self::on_deep_link) makes of it reaches `update` now.
+    /// Returns whether it did — false with no handler, or for a scheme the
+    /// handler does not list.
+    pub fn open_deep_link(&mut self, url: impl Into<String>) -> bool {
+        match self.inbox.link_message(url.into()) {
+            Some(msg) => {
+                self.version = self.version.wrapping_add(1);
+                let cmd = self.update_model(msg);
+                self.process_command(cmd);
+                true
+            }
+            None => false,
+        }
+    }
+
     /// Answer open, save and message dialogs with `dialogs`. The driver
     /// starts with [`NullDialogBackend`](crate::dialog::NullDialogBackend),
     /// which answers as if the user cancelled.

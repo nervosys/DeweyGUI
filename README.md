@@ -64,6 +64,10 @@
   headless driver. A tagged notification replaces the last one with its tag,
   can be cancelled, and reports a tap to `Program::on_notification_tap`
   (Android and Linux); `LockScreen` chooses what a locked phone shows
+- **Deep links** — `Program::on_deep_link(["notes"], Msg::Link)`: on Android
+  from another application or a browser, whether or not the application is
+  running; on Windows and Linux, from the argument the application starts
+  with. Not on macOS or iOS
 - **Multi-Window** — `WindowManager` tracks windows in memory. It does not
   create or raise real ones; use the window commands above for that
 - **Drag & Drop** — Files dropped on the window arrive as `Event::FileDrop` on

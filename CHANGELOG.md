@@ -26,6 +26,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Deep links.** `Program::on_deep_link(["notes"], Msg::Link)`, also on
+  `AgpuProgram` and `HeadlessDriver` (`open_deep_link` opens one in a test),
+  and the `deep_link` module (`scheme`, `has_scheme`, `from_args`). On Android
+  `scripts/mobile.py` adds a `VIEW` intent filter for each scheme in
+  `deep_links = [...]`. A link reaches `update` from the intent that starts
+  the application or, through `DeweyActivity`, one that arrives while it
+  runs. On Windows and Linux the window hosts deliver the launch argument
+  with a listed scheme. macOS and iOS do not deliver links.
+- `scripts/mobile.py` makes the activity `singleTask`, so an intent from
+  another task reaches the running activity instead of starting a second.
 - **Notification tags.** `Notification::tag(id)`: a newer notification with
   the tag replaces the one showing, `Command::cancel_notification(id)`
   removes it, and a tap on it reaches `update` through

@@ -870,6 +870,46 @@ fn every_host_takes_a_notification_tap_handler() {
     }
 }
 
+/// `on_deep_link` on every builder, for the same reason; and every window
+/// host delivers the link it was started with, which is how Windows and
+/// Linux hand one over.
+#[test]
+fn every_host_takes_deep_links() {
+    for path in [
+        "src/runtime/mod.rs",
+        "src/backend/agpu_backend.rs",
+        "src/agent/driver.rs",
+    ] {
+        assert!(
+            source(path).contains("pub fn on_deep_link<"),
+            "{path} has no on_deep_link"
+        );
+    }
+    for path in ["src/runtime/mod.rs", "src/backend/agpu_backend.rs"] {
+        assert!(
+            source(path).contains("inbox.post_launch_link(std::env::args_os().skip(1));"),
+            "{path} does not deliver the link it was started with"
+        );
+    }
+}
+
+/// Android sends a link only for a scheme the manifest lists, and the
+/// application takes only the schemes `on_deep_link` lists; the example's two
+/// lists are in two files, so this keeps them the same. And the activity is
+/// `singleTask`, without which a link from a browser starts a second activity
+/// that android-activity cannot host.
+#[test]
+fn the_example_s_deep_link_scheme_is_the_one_android_is_told() {
+    let cargo = source("examples/mobile/Cargo.toml");
+    let lib = source("examples/mobile/src/lib.rs");
+    let script = source("scripts/mobile.py");
+    assert!(cargo.contains(r#"deep_links = ["dewey-notes"]"#));
+    assert!(lib.contains(r#"pub const LINK_SCHEME: &str = "dewey-notes";"#));
+    assert!(lib.contains(".on_deep_link([LINK_SCHEME], Msg::Linked)"));
+    assert!(script.contains(r#"android:launchMode="singleTask""#));
+    assert!(script.contains(r#"<data android:scheme="{scheme}" />"#));
+}
+
 /// A tap on a running Android application arrives through
 /// `DeweyActivity.onNewIntent` calling a native method the library
 /// registers by name and signature. Java cannot check either against the
@@ -883,7 +923,9 @@ fn deweyactivity_and_the_library_agree_on_the_native_method() {
     assert!(java.contains("protected void onNewIntent(Intent intent)"));
     assert!(host.contains(r#"jni_str!("deweyIntent")"#));
     assert!(host.contains(r#"jni_str!("(Landroid/content/Intent;)V")"#));
-    assert!(host.contains("android_taps::install(&android_app, self.inbox.taps());"));
+    assert!(host.contains(
+        "android_intents::install(&android_app, self.inbox.taps(), self.inbox.links());"
+    ));
     // The class mobile.py names in the manifest is the one the source declares.
     assert!(java.contains("package ai.nervosys.dewey;"));
     assert!(java.contains("public class DeweyActivity extends NativeActivity"));

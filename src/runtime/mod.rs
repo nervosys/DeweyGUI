@@ -13,6 +13,8 @@ use crate::ontology::OntologyRegistry;
 mod services;
 mod tasks;
 pub(crate) use services::Services;
+#[cfg(all(feature = "mobile", target_os = "android"))]
+pub(crate) use tasks::LinkSink;
 pub use tasks::MsgSender;
 pub(crate) use tasks::{Inbox, OwnedInbox};
 
@@ -1438,6 +1440,46 @@ impl<M: Model + 'static> Program<M> {
         self
     }
 
+    /// Open deep links with these schemes as `handler(url)`, the whole URL.
+    ///
+    /// A link reaches `update` on Android, from the intent that starts the
+    /// application or a later one while it runs, and on Windows and Linux,
+    /// when the application is started with the link as an argument. The
+    /// scheme still has to be registered with the system: on Android
+    /// `scripts/mobile.py` does it from `deep_links = [...]` in the package
+    /// metadata. See [`crate::deep_link`], which also says what macOS and
+    /// iOS lack.
+    ///
+    /// A web page can send a link: check it before acting on it.
+    ///
+    /// ```no_run
+    /// use dewey::prelude::*;
+    ///
+    /// # #[derive(Default)] struct Notes;
+    /// #[derive(Debug)]
+    /// enum Msg { Link(String) }
+    /// # impl Model for Notes {
+    /// #     type Msg = Msg;
+    /// #     fn update(&mut self, _: Msg) -> Command<Msg> { Command::None }
+    /// #     fn view(&self, _: &mut Frame<'_>) {}
+    /// # }
+    /// Program::new(Notes::default())
+    ///     .on_deep_link(["notes"], Msg::Link) // notes://note/3
+    ///     .run()
+    ///     .unwrap();
+    /// ```
+    pub fn on_deep_link<S: Into<String>>(
+        self,
+        schemes: impl IntoIterator<Item = S>,
+        handler: impl Fn(String) -> M::Msg + Send + Sync + 'static,
+    ) -> Self {
+        self.inbox.set_link_handler(
+            schemes.into_iter().map(Into::into).collect(),
+            std::sync::Arc::new(handler),
+        );
+        self
+    }
+
     /// Serve the agent protocol on stdin/stdout while the window is open.
     ///
     /// Until this existed an application was agent-driven or windowed and
@@ -1744,6 +1786,7 @@ impl<M: Model + 'static> DeweyApp<M> {
         let repaint = ctx.clone();
         inbox.set_waker(move || repaint.request_repaint());
         inbox.provide(Services::native(driver.model().title()));
+        inbox.post_launch_link(std::env::args_os().skip(1));
         driver.host_inbox(inbox);
 
         // The reader thread parses stdin and waits on the frame loop for each
