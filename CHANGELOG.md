@@ -7,7 +7,90 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Tasks run off the UI thread, on every host.** `Command::Task`,
+  `TaskWithTimeout` and `TaskCancellable` were documented as asynchronous and
+  every host ran them inside `Model::update`: a task that slept froze the
+  window, `TaskWithTimeout` blocked the frame for up to its whole timeout, and
+  `TaskCancellable` finished before its token could be used. Each now runs on
+  a thread of its own; its message reaches `update` at the start of a later
+  frame, and an idle window is woken for it. `TaskWithTimeout` delivers
+  whichever finishes first and drops the other.
+
+  Code that relied on the old behaviour notices two things. A task's result is
+  no longer in the model the moment `update` returns — `HeadlessDriver`
+  delivers it before the next request, or call `wait_for_tasks`. And several
+  tasks now finish in any order, so a sequence (a reply arriving word by word)
+  belongs in one `Command::Stream`, as `examples/chat.rs` now does.
+
 ### Added
+
+- `Command::Stream` and `MsgSender`: a closure on its own thread sends any
+  number of messages, in order. `send` returns `false` once the application
+  has ended. `Command::task` and `Command::stream` build them without
+  `Box::new`.
+- `Program::sender` (and `AgpuProgram::sender`, `HeadlessDriver::sender`): a
+  handle a long-lived worker uses to post messages from any thread — a socket
+  reader, a sync loop, a push channel — instead of being polled on `Tick`.
+- `HeadlessDriver::wait_for_tasks`, `deliver_posted` and `running_tasks`.
+- **Clipboard.** `Command::copy_text` writes before the next command runs, so
+  a paste later in the same update sees it; `Command::read_clipboard` reads
+  on a task thread. The system clipboard on the desktop (`arboard`, already
+  in the build through eframe), `ClipboardManager` over JNI on Android, and
+  an in-memory clipboard in `HeadlessDriver`, so a test never touches the
+  machine's. `Program::with_clipboard` (and agpu's and the driver's) sets
+  another; `clipboard::{ClipboardBackend, MemoryClipboard, NoClipboard,
+  SystemClipboard}`. Text only. No clipboard on iOS yet.
+- **Dialogs that open.** `Command::open_file`, `save_file` and `message_box`
+  show a dialog on a task thread and deliver the answer as a message; the
+  window keeps drawing meanwhile. The new `dialogs` feature adds
+  `NativeDialogBackend` over `rfd` 0.17 (0.18 needs Rust 1.92): the system
+  dialogs on Windows and macOS, the XDG portal on Linux. Without the feature,
+  headless, and on phones, every dialog answers as cancelled.
+  `Program::with_dialogs` sets another backend, which is how a test answers
+  one. Until now `dialog.rs` was types only and the runtime never called a
+  backend.
+
+- **Phones, behind the new `mobile` feature.** `Program::run_mobile` runs an
+  application on Android (a NativeActivity, entered through
+  `dewey::android_main!`) and on iOS, over winit and egui-wgpu, and in a
+  phone-sized desktop window for development. Android was run on an API 36
+  emulator; iOS compiles and has never been run. See `docs/mobile.md`.
+  - `Model::handle_mobile(MobileEvent)` for `Back`, `Suspended`, `Resumed`,
+    `LowMemory` and `InsetsChanged`. Back the application does not consume
+    ends it.
+  - `mobile::TouchInterpreter`: a tap clicks on lift, travel past the slop
+    scrolls whatever is under the finger, travel from something draggable
+    drags it, and a held finger is a secondary click. Platform-free and
+    tested headless.
+  - The safe area (`mobile::Insets`) is applied to layout, hit-testing and the
+    agent's tree. On Android it is read from `WindowInsets` over JNI, with the
+    keyboard counted, since under Android 15's edge-to-edge the activity's
+    content rectangle is the whole screen.
+  - A focused `TextInput` raises the on-screen keyboard and a tap elsewhere
+    lowers it; IME commits arrive as `Event::TextInput`.
+  - `backend::mobile::MobileShell`, the platform-free half, which runs the
+    default backend's own frame. `tests/mobile_shell.rs` drives it headless.
+  - In the emulator the backend draws with GL: its Vulkan driver took a second
+    per frame, long enough for Android to drop typed keys as stale.
+    `WGPU_BACKEND` overrides the choice.
+- `Program::with_agent_tcp(addr)`: the agent protocol over TCP while the window
+  is open, which is how an agent reaches a phone (`adb forward`). Anything that
+  can reach the port can operate the application.
+- An `inject_event` kind, `{"kind": "mobile", "event": "back"}` (also
+  `suspend`, `resume`, `low_memory`), answered with whether the application
+  consumed it and is still running. Works on `HeadlessDriver`.
+- `scripts/mobile.py`: `doctor`, and `android build|run`, which build, sign and
+  install an APK with cargo-ndk, aapt2, zipalign and apksigner, with no Gradle.
+  The generated manifest opts out of predictive back, under which API 36 never
+  delivered Back to a native activity.
+- `examples/mobile`, Dewey Notes, the application all of the above was checked
+  against.
+- `HitMap::hits`, everything under a point topmost first, and
+  `Handlers::apply_scroll_under`, which routes a scroll through it.
+- CI builds the mobile feature for Android (both ABIs, and an APK) and for iOS
+  (compile only).
 
 - `PlatformTray`, behind the new `system-tray` feature: a real tray icon on
   Windows, macOS and Linux over `tray-icon` 0.24, implementing the
@@ -39,6 +122,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A right-click pressed a button, on every host.** Each host activated on
+  `MouseEvent::is_click`, which is any button. On a phone a long press is a
+  secondary click and pressed what it was held on. Hosts now use
+  `MouseEvent::is_primary_click`, and `backend_parity` checks that none goes
+  back.
+- **A scroll over a list's rows did not reach the list, on every host.** It was
+  routed to the topmost widget under the pointer, which was a row, and rows do
+  not scroll. A list of buttons scrolled only in the gaps between them.
+  Scrolls now walk everything under the pointer until something scrolls.
+- **The default backend reported every wheel turn at (0, 0)**, so a scroll
+  reached whatever was in the top-left corner. It reads the pointer now.
+- **Two scrolls in one frame moved a list once** in the default backend: each
+  computed its target from the offset the frame was drawn with. Adjacent
+  scrolls at one position are merged before they are routed.
 - **The `system-tray` feature was compiled by no CI job.** A whole platform
   backend arrived declared, documented and unbuilt, which is the hole
   `ws-transport`, `derive` and `agpu-backend` were added to CI to close. It is

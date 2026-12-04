@@ -219,6 +219,59 @@ pub fn serve(
     Ok(())
 }
 
+/// Accept agents over TCP at `addr` and hand their requests to a frame loop.
+///
+/// Each connection runs [`serve`] — the same loop as stdin and stdout, with
+/// the same rate limit, oversize guard and shutdown on `quit` — through its
+/// own [`ChannelSink`] onto the shared `jobs` channel, so the frame loop that
+/// answers stdio answers these too and there is no second protocol to fall
+/// behind. `wake` is called after each request so an idle window answers.
+///
+/// Returns the address actually bound, which differs from `addr` when it
+/// asked for port 0. Listening happens on a thread of its own and lasts as
+/// long as the process; a connection ends when its agent hangs up or the
+/// application stops.
+///
+/// It is for hosts with no stdin to write to — a phone, where `adb forward`
+/// carries a port from the development machine to the device. Anything that
+/// can reach the address can operate the application; see
+/// [`Program::with_agent_tcp`](crate::runtime::Program::with_agent_tcp).
+pub fn serve_tcp(
+    addr: &str,
+    jobs: std::sync::mpsc::Sender<AgentJob>,
+    wake: std::sync::Arc<dyn Fn() + Send + Sync>,
+) -> io::Result<std::net::SocketAddr> {
+    let listener = std::net::TcpListener::bind(addr)?;
+    let bound = listener.local_addr()?;
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let stream = match stream {
+                Ok(stream) => stream,
+                Err(e) => {
+                    log::debug!("agent connection failed: {e}");
+                    continue;
+                }
+            };
+            let jobs = jobs.clone();
+            let wake = wake.clone();
+            std::thread::spawn(move || {
+                let reader = match stream.try_clone() {
+                    Ok(reader) => io::BufReader::new(reader),
+                    Err(e) => {
+                        log::debug!("agent connection unusable: {e}");
+                        return;
+                    }
+                };
+                let mut sink = ChannelSink::new(jobs, Box::new(move || wake()));
+                if let Err(e) = serve(&mut sink, reader, stream) {
+                    log::debug!("agent connection ended: {e}");
+                }
+            });
+        }
+    });
+    Ok(bound)
+}
+
 /// One request waiting for the frame loop to answer it.
 pub struct AgentJob {
     envelope: RequestEnvelope,

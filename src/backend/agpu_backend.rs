@@ -24,7 +24,7 @@ use crate::ontology::{OntologyRegistry, SemanticRole, UiNode, UiTree};
 use crate::paint::Painter;
 use crate::plugin::PluginRegistry;
 use crate::profiling::Profiler;
-use crate::runtime::{Command, Frame, Model, ProgramOptions};
+use crate::runtime::{Command, Frame, Inbox, Model, MsgSender, OwnedInbox, ProgramOptions};
 
 // ── Type conversion helpers ─────────────────────────────────────────
 
@@ -372,6 +372,7 @@ pub struct AgpuProgram<M: Model> {
     msaa_samples: u32,
     plugins: PluginRegistry,
     profiling: bool,
+    inbox: Arc<Inbox<M::Msg>>,
 }
 
 impl<M: Model + 'static> AgpuProgram<M> {
@@ -384,7 +385,32 @@ impl<M: Model + 'static> AgpuProgram<M> {
             msaa_samples: 4,
             plugins: PluginRegistry::new(),
             profiling: false,
+            inbox: Inbox::new(),
         }
+    }
+
+    /// A handle that delivers messages to the application from any thread.
+    /// The same as [`Program::sender`](crate::runtime::Program::sender).
+    pub fn sender(&self) -> MsgSender<M::Msg> {
+        MsgSender::new(Arc::clone(&self.inbox))
+    }
+
+    /// The same as [`Program::with_clipboard`](crate::runtime::Program::with_clipboard).
+    pub fn with_clipboard(
+        self,
+        clipboard: impl crate::clipboard::ClipboardBackend + 'static,
+    ) -> Self {
+        self.inbox.set_clipboard(Arc::new(clipboard));
+        self
+    }
+
+    /// The same as [`Program::with_dialogs`](crate::runtime::Program::with_dialogs).
+    pub fn with_dialogs(
+        self,
+        dialogs: impl crate::dialog::DialogBackend + Send + Sync + 'static,
+    ) -> Self {
+        self.inbox.set_dialogs(Arc::new(dialogs));
+        self
     }
 
     /// Override the default program options.
@@ -420,14 +446,15 @@ impl<M: Model + 'static> AgpuProgram<M> {
     /// Run the application. Blocks until the window closes.
     pub fn run(self) -> Result<(), Box<dyn std::error::Error>> {
         let event_loop = EventLoop::new()?;
-        let mut handler = AppHandler::Uninitialised {
+        let mut handler = AppHandler::Uninitialised(Launch {
             model: self.model,
             options: self.options,
             backend: self.backend,
             msaa_samples: self.msaa_samples,
             plugins: self.plugins,
             profiling: self.profiling,
-        };
+            inbox: self.inbox,
+        });
         // wgpu 24.x has a Vulkan HAL bug where dropping the Surface
         // panics with "SurfaceSemaphores still in use". This is harmless
         // on shutdown so we catch it instead of crashing the process.
@@ -446,15 +473,20 @@ impl<M: Model + 'static> AgpuProgram<M> {
 
 // ── Internal winit ApplicationHandler ───────────────────────────────
 
+/// Everything an `AgpuProgram` was configured with, held until winit says a
+/// window may be created.
+struct Launch<M: Model> {
+    model: M,
+    options: ProgramOptions,
+    backend: agpu::BackendPreference,
+    msaa_samples: u32,
+    plugins: PluginRegistry,
+    profiling: bool,
+    inbox: Arc<Inbox<M::Msg>>,
+}
+
 enum AppHandler<M: Model> {
-    Uninitialised {
-        model: M,
-        options: ProgramOptions,
-        backend: agpu::BackendPreference,
-        msaa_samples: u32,
-        plugins: PluginRegistry,
-        profiling: bool,
-    },
+    Uninitialised(Launch<M>),
     Running(Box<RunningApp<M>>),
     Exited,
 }
@@ -487,18 +519,24 @@ struct RunningApp<M: Model> {
     tick_rate: Option<Duration>,
     last_tick: Instant,
     msaa_texture: Option<agpu::TextureView>,
+    /// Messages posted by tasks and senders; closed when the app is dropped.
+    inbox: OwnedInbox<M::Msg>,
 }
 
 impl<M: Model + 'static> RunningApp<M> {
     fn new(
-        mut model: M,
-        options: &ProgramOptions,
-        backend: agpu::BackendPreference,
-        msaa_samples: u32,
-        mut plugins: PluginRegistry,
-        profiling: bool,
+        launch: Launch<M>,
         event_loop: &ActiveEventLoop,
     ) -> Result<Self, Box<dyn std::error::Error>> {
+        let Launch {
+            mut model,
+            options,
+            backend,
+            msaa_samples,
+            mut plugins,
+            profiling,
+            inbox,
+        } = launch;
         let mut attrs = Window::default_attributes()
             .with_title(model.title())
             .with_inner_size(winit::dpi::LogicalSize::new(
@@ -528,6 +566,11 @@ impl<M: Model + 'static> RunningApp<M> {
         }
 
         let window = Arc::new(event_loop.create_window(attrs)?);
+        // A post wakes the loop, so a result reaches a window that has nothing
+        // else to draw.
+        let wake = Arc::clone(&window);
+        inbox.set_waker(move || wake.request_redraw());
+        inbox.provide(crate::runtime::Services::native());
 
         // Create wgpu instance with preferred backend
         let backends = backend.to_backends();
@@ -621,6 +664,7 @@ impl<M: Model + 'static> RunningApp<M> {
             tick_rate: options.tick_rate,
             last_tick: Instant::now(),
             msaa_texture,
+            inbox: OwnedInbox::new(inbox),
         };
 
         app.process_command(init_cmd);
@@ -789,16 +833,10 @@ impl<M: Model + 'static> RunningApp<M> {
     /// A click is physical: it means "activate this widget", not any
     /// particular action name. A `Checkbox` advertises `toggle`, a `Button`
     /// advertises `click`, and pressing either must work.
-    fn dispatch_scroll(
-        &mut self,
-        agent_id: &str,
-        at: crate::core::Position,
-        delta_x: f32,
-        delta_y: f32,
-    ) -> bool {
+    fn dispatch_scroll(&mut self, at: crate::core::Position, delta_x: f32, delta_y: f32) -> bool {
         let Some(cmd) =
             self.handlers
-                .apply_scroll_at(agent_id, at, delta_x, delta_y, &mut self.model)
+                .apply_scroll_under(&self.hit_map, at, delta_x, delta_y, &mut self.model)
         else {
             return false;
         };
@@ -829,10 +867,15 @@ impl<M: Model + 'static> RunningApp<M> {
     }
 
     fn process_command(&mut self, cmd: Command<M::Msg>) {
+        // Tasks, in the one implementation every host shares.
+        let Some(cmd) = self.inbox.start(cmd) else {
+            return;
+        };
         match cmd {
             Command::None => {}
             Command::Quit => {
                 self.running = false;
+                self.inbox.close();
             }
             Command::Batch(cmds) => {
                 for c in cmds {
@@ -916,34 +959,15 @@ impl<M: Model + 'static> RunningApp<M> {
                 }
                 log::debug!("AgentAction: {agent_id}.{action}({params})");
             }
-            Command::Task(task) => {
-                let msg = task();
-                let cmd = self.model.update(msg);
-                self.process_command(cmd);
-            }
-            Command::TaskWithTimeout {
-                task,
-                timeout,
-                on_timeout,
-            } => {
-                use std::sync::mpsc;
-                let (tx, rx) = mpsc::channel();
-                std::thread::spawn(move || {
-                    let result = task();
-                    let _ = tx.send(result);
-                });
-                let msg = match rx.recv_timeout(timeout) {
-                    Ok(result) => result,
-                    Err(_) => on_timeout,
-                };
-                let cmd = self.model.update(msg);
-                self.process_command(cmd);
-            }
-            Command::TaskCancellable { task, token } => {
-                let msg = task(token);
-                let cmd = self.model.update(msg);
-                self.process_command(cmd);
-            }
+            Command::Task(_)
+            | Command::TaskWithTimeout { .. }
+            | Command::TaskCancellable { .. }
+            | Command::Stream(_)
+            | Command::WriteClipboard(_)
+            | Command::ReadClipboard(_)
+            | Command::OpenFile { .. }
+            | Command::SaveFile { .. }
+            | Command::ShowMessage { .. } => unreachable!("carried out by the inbox above"),
         }
     }
 }
@@ -952,26 +976,10 @@ impl<M: Model + 'static> RunningApp<M> {
 
 impl<M: Model + 'static> ApplicationHandler for AppHandler<M> {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if let AppHandler::Uninitialised { .. } = self {
+        if let AppHandler::Uninitialised(_) = self {
             let taken = std::mem::replace(self, AppHandler::Exited);
-            if let AppHandler::Uninitialised {
-                model,
-                options,
-                backend,
-                msaa_samples,
-                plugins,
-                profiling,
-            } = taken
-            {
-                match RunningApp::new(
-                    model,
-                    &options,
-                    backend,
-                    msaa_samples,
-                    plugins,
-                    profiling,
-                    event_loop,
-                ) {
+            if let AppHandler::Uninitialised(launch) = taken {
+                match RunningApp::new(launch, event_loop) {
                     Ok(app) => {
                         *self = AppHandler::Running(Box::new(app));
                     }
@@ -1044,11 +1052,9 @@ impl<M: Model + 'static> ApplicationHandler for AppHandler<M> {
                         }
                     }
                     if let crate::event::MouseEventKind::Scroll { delta_x, delta_y } = m.kind {
-                        if let Some(id) = app.hit_map.hit_test(m.position).map(str::to_owned) {
-                            app.dispatch_scroll(&id, m.position, delta_x, delta_y);
-                        }
+                        app.dispatch_scroll(m.position, delta_x, delta_y);
                     }
-                    if m.is_click() {
+                    if m.is_primary_click() {
                         if let Some(id) = app.hit_map.hit_test(m.position).map(str::to_owned) {
                             // Clicking a widget focuses it, so a keyboard user
                             // continues from where the pointer left off.
@@ -1090,6 +1096,16 @@ impl<M: Model + 'static> ApplicationHandler for AppHandler<M> {
 
     fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
         if let AppHandler::Running(app) = self {
+            // What tasks and senders posted, delivered before the tick and
+            // drawn on the next frame.
+            let posted = app.inbox.drain();
+            if !posted.is_empty() {
+                for msg in posted {
+                    let cmd = app.model.update(msg);
+                    app.process_command(cmd);
+                }
+                app.window.request_redraw();
+            }
             let now = Instant::now();
             match app.tick_rate {
                 Some(rate) => {

@@ -1075,6 +1075,7 @@ dependencies = [
 name = "deweygui"
 version = "1.2.0"
 dependencies = [
+ "arboard",
  "compact_str",
  "eframe",
  "egui",
