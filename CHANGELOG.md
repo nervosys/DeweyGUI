@@ -26,6 +26,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Runtime permissions.** `Command::request_permission(name, then)` delivers
+  a `PermissionAnswer`: `Granted`, `Denied` (asking again shows the dialog
+  again) or `Blocked` (only Settings can change it). Backends: Android's
+  dialog through `DeweyActivity`'s new `onRequestPermissionsResult`;
+  `NothingToAsk` on the desktop; `NoPermissions` on iOS and the web; and
+  `ScriptedPermissions` in the headless driver, which grants unless told
+  otherwise and records what was asked. `with_permissions` on `Program`,
+  `AgpuProgram` and `HeadlessDriver`.
+- On Android with `DeweyActivity`, the first notification sent without
+  `POST_NOTIFICATIONS` waits for the user's answer and posts if allowed,
+  instead of being dropped.
 - **Dialogs on Android.** `Command::open_file`, `save_file` and
   `message_box` show the system's document picker and an `AlertDialog`,
   through `DeweyActivity`'s new `onActivityResult` and a hop to the UI

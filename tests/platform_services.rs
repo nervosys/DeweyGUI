@@ -462,3 +462,83 @@ mod notifications {
         assert_eq!(shell.model().open.as_deref(), Some("c7f3a1"));
     }
 }
+
+mod permissions {
+    use super::*;
+    use dewey::permission::{PermissionAnswer, ScriptedPermissions};
+
+    #[derive(Default)]
+    struct Camera {
+        answers: Vec<PermissionAnswer>,
+    }
+
+    #[derive(Debug)]
+    enum Msg {
+        Ask(&'static str),
+        Answered(PermissionAnswer),
+    }
+
+    impl Model for Camera {
+        type Msg = Msg;
+        fn update(&mut self, msg: Msg) -> Command<Msg> {
+            match msg {
+                Msg::Ask(permission) => Command::request_permission(permission, Msg::Answered),
+                Msg::Answered(answer) => {
+                    self.answers.push(answer);
+                    Command::None
+                }
+            }
+        }
+        fn view(&self, _: &mut Frame<'_>) {}
+    }
+
+    fn ask(d: &mut HeadlessDriver<Camera>, permission: &'static str) {
+        d.sender().send(Msg::Ask(permission));
+        assert!(d.wait_for_tasks(Duration::from_secs(5)));
+    }
+
+    #[test]
+    fn the_answer_a_test_scripts_is_the_answer_update_gets() {
+        let user = Arc::new(ScriptedPermissions::new().answer("CAMERA", PermissionAnswer::Denied));
+        let mut d = HeadlessDriver::new(Camera::default(), 200.0, 100.0)
+            .with_permissions(Arc::clone(&user));
+        ask(&mut d, "CAMERA");
+        // The user changes their mind in Settings.
+        user.set("android.permission.CAMERA", PermissionAnswer::Granted);
+        ask(&mut d, "android.permission.CAMERA");
+        assert_eq!(
+            d.model().answers,
+            [PermissionAnswer::Denied, PermissionAnswer::Granted]
+        );
+        assert_eq!(user.asked(), ["CAMERA", "CAMERA"]);
+    }
+
+    #[test]
+    fn the_driver_grants_what_it_was_not_told_about() {
+        let mut d = HeadlessDriver::new(Camera::default(), 200.0, 100.0);
+        ask(&mut d, "RECORD_AUDIO");
+        assert_eq!(d.model().answers, [PermissionAnswer::Granted]);
+    }
+
+    /// The desktop's window host has no runtime permissions to ask for.
+    #[test]
+    fn a_desktop_window_has_nothing_to_ask() {
+        let program = Program::new(Camera::default()).with_options(ProgramOptions {
+            tick_rate: None,
+            width: 400.0,
+            height: 300.0,
+            ..ProgramOptions::default()
+        });
+        program.sender().send(Msg::Ask("CAMERA"));
+        let ctx = egui::Context::default();
+        let mut shell = MobileShell::new(program, &ctx);
+        let mut clock = Duration::ZERO;
+        let until = Instant::now() + Duration::from_secs(5);
+        while shell.model().answers.is_empty() && Instant::now() < until {
+            shell.run(&ctx, input(), clock);
+            clock += Duration::from_millis(16);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(shell.model().answers, [PermissionAnswer::Granted]);
+    }
+}

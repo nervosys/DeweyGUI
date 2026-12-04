@@ -422,6 +422,15 @@ impl<M: Model + 'static> AgpuProgram<M> {
         self
     }
 
+    /// The same as [`Program::with_permissions`](crate::runtime::Program::with_permissions).
+    pub fn with_permissions(
+        self,
+        permissions: impl crate::permission::PermissionBackend + 'static,
+    ) -> Self {
+        self.inbox.set_permissions(Arc::new(permissions));
+        self
+    }
+
     /// The same as [`Program::on_notification_tap`](crate::runtime::Program::on_notification_tap).
     pub fn on_notification_tap(
         self,
@@ -1001,7 +1010,8 @@ impl<M: Model + 'static> RunningApp<M> {
             | Command::SaveFile { .. }
             | Command::ShowMessage { .. }
             | Command::Notify(_)
-            | Command::CancelNotification(_) => unreachable!("carried out by the inbox above"),
+            | Command::CancelNotification(_)
+            | Command::RequestPermission { .. } => unreachable!("carried out by the inbox above"),
         }
     }
 }

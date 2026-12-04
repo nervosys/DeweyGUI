@@ -870,6 +870,22 @@ fn every_host_takes_a_notification_tap_handler() {
     }
 }
 
+/// `with_permissions` on every builder, as `with_dialogs` is: a test that
+/// plays a user who says no must be able to say so to any host.
+#[test]
+fn every_host_takes_a_permission_backend() {
+    for path in [
+        "src/runtime/mod.rs",
+        "src/backend/agpu_backend.rs",
+        "src/agent/driver.rs",
+    ] {
+        assert!(
+            source(path).contains("pub fn with_permissions("),
+            "{path} has no with_permissions"
+        );
+    }
+}
+
 /// `on_deep_link` on every builder, for the same reason; and every window
 /// host delivers the link it was started with, which is how Windows and
 /// Linux hand one over.
@@ -938,6 +954,18 @@ fn deweyactivity_and_the_library_agree_on_the_native_method() {
     assert!(host.contains(r#"jni_str!("deweyActivityResult")"#));
     assert!(host.contains(r#"jni_str!("(IILandroid/content/Intent;)V")"#));
     assert!(host.contains(r#"jni_str!("deweyMessageAnswered")"#));
+    // The permission answer, the same way.
+    assert!(
+        java.contains(
+            "private native void deweyPermissionResult(int requestCode, boolean granted);"
+        )
+    );
+    assert!(
+        java.contains(
+            "public void onRequestPermissionsResult(int requestCode, String[] permissions,"
+        )
+    );
+    assert!(host.contains(r#"jni_str!("deweyPermissionResult")"#));
     assert!(host.contains(r#"jni_str!("(IZ)V")"#));
     // And the two Java methods the library calls.
     assert!(

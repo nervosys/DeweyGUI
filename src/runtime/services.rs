@@ -1,4 +1,5 @@
-//! The platform services a command can ask for: the clipboard and dialogs.
+//! The platform services a command can ask for: the clipboard, dialogs,
+//! notifications and runtime permissions.
 //!
 //! Held by the [`Inbox`](super::Inbox), since every host already hands it
 //! each command first: the clipboard and dialog commands then mean the same
@@ -13,6 +14,7 @@
 use crate::clipboard::{ClipboardBackend, MemoryClipboard};
 use crate::dialog::{DialogBackend, NullDialogBackend};
 use crate::notification::{NotificationBackend, NotificationLog};
+use crate::permission::{PermissionBackend, ScriptedPermissions};
 use std::sync::Arc;
 
 pub(crate) type Dialogs = Arc<dyn DialogBackend + Send + Sync>;
@@ -22,6 +24,7 @@ pub(crate) struct Services {
     pub(crate) clipboard: Arc<dyn ClipboardBackend>,
     pub(crate) dialogs: Dialogs,
     pub(crate) notifications: Arc<dyn NotificationBackend>,
+    pub(crate) permissions: Arc<dyn PermissionBackend>,
 }
 
 impl Services {
@@ -33,6 +36,8 @@ impl Services {
             clipboard: Arc::new(MemoryClipboard::new()),
             dialogs: Arc::new(NullDialogBackend),
             notifications: Arc::new(NotificationLog::new()),
+            // Granted, unless a test scripts another answer.
+            permissions: Arc::new(ScriptedPermissions::new()),
         }
     }
 
@@ -77,10 +82,18 @@ impl Services {
             Arc::new(crate::notification::NoNotifications)
         };
 
+        // No runtime permissions on the desktop; on a phone or the web,
+        // nothing here asks (Android's host brings its own).
+        #[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
+        let permissions: Arc<dyn PermissionBackend> = Arc::new(crate::permission::NothingToAsk);
+        #[cfg(any(target_os = "android", target_os = "ios", target_arch = "wasm32"))]
+        let permissions: Arc<dyn PermissionBackend> = Arc::new(crate::permission::NoPermissions);
+
         Self {
             clipboard,
             dialogs,
             notifications,
+            permissions,
         }
     }
 }

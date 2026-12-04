@@ -13,7 +13,9 @@
 // activity lacks: onActivityResult, where the system's document picker
 // answers, and a way to run code on the UI thread, where an AlertDialog has
 // to be built. Both report to the library through native methods
-// (src/backend/mobile_host/android_dialogs.rs).
+// (src/backend/mobile_host/android_dialogs.rs). And
+// onRequestPermissionsResult, where the answer to a runtime permission
+// request arrives (src/backend/mobile_host/android_permissions.rs).
 package ai.nervosys.dewey;
 
 import android.app.AlertDialog;
@@ -21,11 +23,13 @@ import android.app.NativeActivity;
 import android.content.ActivityNotFoundException;
 import android.content.DialogInterface;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 
 public class DeweyActivity extends NativeActivity {
     private native void deweyIntent(Intent intent);
     private native void deweyActivityResult(int requestCode, int resultCode, Intent data);
     private native void deweyMessageAnswered(int requestCode, boolean ok);
+    private native void deweyPermissionResult(int requestCode, boolean granted);
 
     @Override
     protected void onNewIntent(Intent intent) {
@@ -48,6 +52,20 @@ public class DeweyActivity extends NativeActivity {
         } catch (UnsatisfiedLinkError notYet) {
             // Nothing in this process asked: the library starts no activity
             // for a result before it has registered the method.
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions,
+                                           int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        // Empty when the request was interrupted: not granted.
+        boolean granted = grantResults.length > 0
+                && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+        try {
+            deweyPermissionResult(requestCode, granted);
+        } catch (UnsatisfiedLinkError notYet) {
+            // Nothing in this process asked before the library registered.
         }
     }
 

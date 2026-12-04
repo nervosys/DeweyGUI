@@ -149,6 +149,18 @@ impl<M: Model + 'static> HeadlessDriver<M> {
         self
     }
 
+    /// Answer permission requests with `permissions`. The driver starts
+    /// with [`ScriptedPermissions`](crate::permission::ScriptedPermissions),
+    /// which grants everything; pass an `Arc` of one and keep a clone to
+    /// change answers or read what was asked.
+    pub fn with_permissions(
+        self,
+        permissions: impl crate::permission::PermissionBackend + 'static,
+    ) -> Self {
+        self.inbox.set_permissions(std::sync::Arc::new(permissions));
+        self
+    }
+
     /// The same as [`Program::on_notification_tap`](crate::runtime::Program::on_notification_tap).
     pub fn on_notification_tap(
         self,
@@ -1291,7 +1303,8 @@ impl<M: Model + 'static> HeadlessDriver<M> {
             | Command::SaveFile { .. }
             | Command::ShowMessage { .. }
             | Command::Notify(_)
-            | Command::CancelNotification(_) => unreachable!("carried out by the inbox above"),
+            | Command::CancelNotification(_)
+            | Command::RequestPermission { .. } => unreachable!("carried out by the inbox above"),
         }
     }
 }

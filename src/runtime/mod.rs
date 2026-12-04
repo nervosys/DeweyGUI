@@ -156,6 +156,12 @@ pub enum Command<Msg> {
     Notify(crate::notification::Notification),
     /// Remove the notification with this tag, if one is showing.
     CancelNotification(String),
+    /// Ask the user for a runtime permission, on a task thread, and deliver
+    /// what the closure makes of the answer. See [`crate::permission`].
+    RequestPermission {
+        permission: String,
+        on_answer: Box<dyn FnOnce(crate::permission::PermissionAnswer) -> Msg + Send>,
+    },
 }
 
 impl<Msg> Command<Msg> {
@@ -247,6 +253,28 @@ impl<Msg> Command<Msg> {
         Self::CancelNotification(tag.into())
     }
 
+    /// Ask for a runtime permission and deliver `then(answer)`. Named as
+    /// Android names it: `CAMERA` means `android.permission.CAMERA`.
+    /// Granted at once where there is nothing to ask (the desktop), or the
+    /// application already has it. See [`crate::permission`].
+    ///
+    /// ```
+    /// use dewey::permission::PermissionAnswer;
+    /// use dewey::prelude::*;
+    ///
+    /// # #[derive(Debug)] enum Msg { Camera(PermissionAnswer) }
+    /// let ask: Command<Msg> = Command::request_permission("CAMERA", Msg::Camera);
+    /// ```
+    pub fn request_permission(
+        permission: impl Into<String>,
+        then: impl FnOnce(crate::permission::PermissionAnswer) -> Msg + Send + 'static,
+    ) -> Self {
+        Self::RequestPermission {
+            permission: permission.into(),
+            on_answer: Box::new(then),
+        }
+    }
+
     /// Show a message box, and deliver `then(button)`.
     pub fn message_box(
         message: crate::dialog::MessageBox,
@@ -308,6 +336,10 @@ impl<Msg: std::fmt::Debug> std::fmt::Debug for Command<Msg> {
             Self::CancelNotification(tag) => {
                 f.debug_tuple("CancelNotification").field(tag).finish()
             }
+            Self::RequestPermission { permission, .. } => f
+                .debug_tuple("RequestPermission")
+                .field(permission)
+                .finish(),
             Self::ShowMessage { message, .. } => {
                 f.debug_tuple("ShowMessage").field(message).finish()
             }
@@ -1399,6 +1431,17 @@ impl<M: Model + 'static> Program<M> {
         self
     }
 
+    /// Answer permission requests with `permissions` instead of the
+    /// platform's. How a test plays a user who says no. See
+    /// [`crate::permission`].
+    pub fn with_permissions(
+        self,
+        permissions: impl crate::permission::PermissionBackend + 'static,
+    ) -> Self {
+        self.inbox.set_permissions(std::sync::Arc::new(permissions));
+        self
+    }
+
     /// What a tap on a tagged notification means: `handler` is given the
     /// tag, and the message it returns reaches `update` — on whichever
     /// platform reports taps (see [`crate::notification`]). Without one, a
@@ -2065,7 +2108,8 @@ impl<M: Model + 'static> DeweyApp<M> {
             | Command::SaveFile { .. }
             | Command::ShowMessage { .. }
             | Command::Notify(_)
-            | Command::CancelNotification(_) => unreachable!("carried out by the inbox above"),
+            | Command::CancelNotification(_)
+            | Command::RequestPermission { .. } => unreachable!("carried out by the inbox above"),
         }
     }
 }

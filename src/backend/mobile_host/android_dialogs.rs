@@ -43,11 +43,13 @@ use std::sync::{Mutex, mpsc};
 const RESULT_OK: i32 = -1;
 
 /// What came back for a request.
-enum Answer {
+pub(super) enum Answer {
     /// The picker's documents, as URIs; none if the user backed out.
     Documents(Vec<String>),
     /// Whether the message was answered with OK.
     Message(bool),
+    /// Whether a runtime permission was granted.
+    Permission(bool),
 }
 
 /// Requests waiting for an answer, by request code.
@@ -57,7 +59,7 @@ static NEXT: AtomicI32 = AtomicI32::new(0);
 /// A request code, and where its answer will arrive. Codes are positive and
 /// fit in 16 bits, as an `Activity` asks of them, starting high enough to
 /// stay out of the way of codes the application's own Java might use.
-fn ask() -> (i32, mpsc::Receiver<Answer>) {
+pub(super) fn ask() -> (i32, mpsc::Receiver<Answer>) {
     let code = 0x4400 + (NEXT.fetch_add(1, Ordering::Relaxed) & 0x0FFF);
     let (tx, rx) = mpsc::channel();
     WAITING
@@ -68,7 +70,7 @@ fn ask() -> (i32, mpsc::Receiver<Answer>) {
     (code, rx)
 }
 
-fn answer(code: i32, answer: Answer) {
+pub(super) fn answer(code: i32, answer: Answer) {
     let waiting = WAITING
         .lock()
         .unwrap_or_else(|e| e.into_inner())

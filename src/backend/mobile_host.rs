@@ -159,10 +159,18 @@ impl<M: Model + 'static> Program<M> {
         // DeweyActivity, which dialogs go through.
         #[cfg(target_os = "android")]
         let bridged = android_intents::install(&android_app, self.inbox.taps(), self.inbox.links());
-        // Android's clipboard, dialogs and notifications, unless the
-        // application brought its own. Dialogs need DeweyActivity: the
-        // document picker answers in onActivityResult, which NativeActivity
-        // drops, and an AlertDialog is built on the UI thread.
+        // Android's clipboard, dialogs, notifications and permissions, unless
+        // the application brought its own. Dialogs and the answer to a
+        // permission request need DeweyActivity: the document picker answers
+        // in onActivityResult and a permission in onRequestPermissionsResult,
+        // both of which NativeActivity drops, and an AlertDialog is built on
+        // the UI thread.
+        #[cfg(target_os = "android")]
+        let permissions = std::sync::Arc::new(android_permissions::AndroidPermissions {
+            app: android_app.clone(),
+            bridged,
+            one_at_a_time: std::sync::Mutex::new(()),
+        });
         #[cfg(target_os = "android")]
         self.inbox.provide(crate::runtime::Services {
             clipboard: std::sync::Arc::new(AndroidClipboard {
@@ -179,7 +187,9 @@ impl<M: Model + 'static> Program<M> {
                 app: android_app.clone(),
                 asked: std::sync::atomic::AtomicBool::new(false),
                 next_id: std::sync::atomic::AtomicI32::new(1),
+                permissions: bridged.then(|| std::sync::Arc::clone(&permissions)),
             }),
+            permissions,
         });
 
         let title = self.model.title().to_string();
@@ -576,14 +586,18 @@ impl crate::clipboard::ClipboardBackend for AndroidClipboard {
 /// From Android 13 (API 33) posting needs `POST_NOTIFICATIONS`, declared in
 /// the manifest (`permissions = ["POST_NOTIFICATIONS"]` for
 /// `scripts/mobile.py`) and granted by the user. The first notification sent
-/// without it asks for it, once per launch, and is dropped: the answer comes
-/// back through an activity callback a native activity cannot receive, so
-/// there is nothing to wait on. Later ones post once the user has allowed it.
+/// without it asks for it, once per launch. With `DeweyActivity`, which hears
+/// the answer, that notification waits for it and posts if the user allows
+/// it. Without, it is dropped and later ones post once the user has allowed
+/// it. An application that asks first itself, with
+/// `Command::request_permission`, can say why before the system's dialog.
 #[cfg(target_os = "android")]
 struct AndroidNotifications {
     app: AndroidApp,
     asked: std::sync::atomic::AtomicBool,
     next_id: std::sync::atomic::AtomicI32,
+    /// Asks and waits for the answer: with `DeweyActivity` only.
+    permissions: Option<std::sync::Arc<android_permissions::AndroidPermissions>>,
 }
 
 #[cfg(target_os = "android")]
@@ -645,6 +659,19 @@ impl crate::notification::NotificationBackend for AndroidNotifications {
         use jni::{jni_sig, jni_str};
         use std::sync::atomic::Ordering;
 
+        // With DeweyActivity the answer can be waited for: ask once, and post
+        // this one if the user allows it. A permission already granted, or
+        // not needed before Android 13, is Granted without asking.
+        if let Some(permissions) = &self.permissions {
+            use crate::permission::PermissionBackend;
+            if !self.asked.swap(true, Ordering::SeqCst)
+                && !permissions.request("POST_NOTIFICATIONS").is_granted()
+            {
+                log::warn!("notification dropped: the user did not allow notifications");
+                return false;
+            }
+        }
+
         // SAFETY: as in `android_window_insets`.
         let vm = unsafe { jni::JavaVM::from_raw(self.app.vm_as_ptr().cast()) };
         let result = vm.attach_current_thread(|env| -> jni::errors::Result<bool> {
@@ -669,7 +696,9 @@ impl crate::notification::NotificationBackend for AndroidNotifications {
                     .i()?
                     == 0;
                 if !granted {
-                    if !self.asked.swap(true, Ordering::SeqCst) {
+                    // Without DeweyActivity: ask, and drop this one, since
+                    // the answer cannot be heard.
+                    if self.permissions.is_none() && !self.asked.swap(true, Ordering::SeqCst) {
                         let wanted = env.new_object_array(
                             1,
                             jni_str!("java/lang/String"),
@@ -970,6 +999,9 @@ impl crate::notification::NotificationBackend for AndroidNotifications {
 #[cfg(target_os = "android")]
 mod android_dialogs;
 
+#[cfg(target_os = "android")]
+mod android_permissions;
+
 #[cfg(any(target_os = "android", target_os = "linux"))]
 mod staging;
 
@@ -1174,6 +1206,12 @@ mod android_intents {
                         jni_str!("deweyMessageAnswered"),
                         jni_str!("(IZ)V"),
                         super::android_dialogs::dewey_message_answered as *mut std::ffi::c_void,
+                    ),
+                    jni::NativeMethod::from_raw_parts(
+                        jni_str!("deweyPermissionResult"),
+                        jni_str!("(IZ)V"),
+                        super::android_permissions::dewey_permission_result
+                            as *mut std::ffi::c_void,
                     ),
                 ]
             };

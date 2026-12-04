@@ -48,6 +48,15 @@ over TCP, and `scripts/mobile.py` to build an APK without Gradle.
   compiles (`cargo clippy --target x86_64-unknown-linux-gnu`) but has not
   run; Windows and macOS ignore tags, since `notify-rust` 4.15 offers no
   way to replace, close or hear a click there.
+- **Runtime permissions** (branch `permissions`, on top of `phone-dialogs`):
+  `Command::request_permission` answering `Granted`, `Denied` or `Blocked`.
+  On Android this goes through `DeweyActivity.onRequestPermissionsResult`,
+  one request at a time. `Blocked` comes from the rationale flag before and
+  after the request plus a note of what was asked before; timing was tried
+  first and the emulator disproved it. A notification now waits for the
+  answer to its own request instead of being dropped. The whole sequence
+  (allow, first refusal, second refusal, blocked with no dialog) was
+  verified on the emulator.
 - **Dialogs on Android** (branch `phone-dialogs`, on top of `deep-links`):
   the document picker and `AlertDialog`, through two more `DeweyActivity`
   methods (`onActivityResult`, and a hop to the UI thread). Open answers with

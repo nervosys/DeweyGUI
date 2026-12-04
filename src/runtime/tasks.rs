@@ -25,6 +25,7 @@ use super::services::{Dialogs, Services};
 use crate::clipboard::{ClipboardBackend, NoClipboard};
 use crate::dialog::NullDialogBackend;
 use crate::notification::{NoNotifications, NotificationBackend, NotificationTaps};
+use crate::permission::{NoPermissions, PermissionBackend};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -68,6 +69,8 @@ pub(crate) struct Inbox<Msg> {
     dialogs: Mutex<Option<Dialogs>>,
     /// Who shows `Notify`. Likewise.
     notifications: Mutex<Option<Arc<dyn NotificationBackend>>>,
+    /// Who answers `RequestPermission`. Likewise.
+    permissions: Mutex<Option<Arc<dyn PermissionBackend>>>,
     /// The application's `on_notification_tap`, if it gave one.
     on_tap: Mutex<Option<TapHandler<Msg>>>,
     /// The application's `on_deep_link`, if it gave one.
@@ -85,6 +88,7 @@ impl<Msg: Send + 'static> Inbox<Msg> {
             clipboard: Mutex::new(None),
             dialogs: Mutex::new(None),
             notifications: Mutex::new(None),
+            permissions: Mutex::new(None),
             on_tap: Mutex::new(None),
             on_link: Mutex::new(None),
         })
@@ -103,6 +107,11 @@ impl<Msg: Send + 'static> Inbox<Msg> {
     /// Show notifications here, whatever the host would have picked.
     pub(crate) fn set_notifications(&self, notifications: Arc<dyn NotificationBackend>) {
         *self.notifications.lock().unwrap_or_else(|e| e.into_inner()) = Some(notifications);
+    }
+
+    /// Answer permission requests here, whatever the host would have picked.
+    pub(crate) fn set_permissions(&self, permissions: Arc<dyn PermissionBackend>) {
+        *self.permissions.lock().unwrap_or_else(|e| e.into_inner()) = Some(permissions);
     }
 
     /// Turn a tap on a tagged notification into this message.
@@ -231,6 +240,17 @@ impl<Msg: Send + 'static> Inbox<Msg> {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get_or_insert(services.notifications);
+        self.permissions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_or_insert(services.permissions);
+    }
+
+    fn permissions(&self) -> Arc<dyn PermissionBackend> {
+        let permissions = self.permissions.lock().unwrap_or_else(|e| e.into_inner());
+        permissions
+            .clone()
+            .unwrap_or_else(|| Arc::new(NoPermissions))
     }
 
     pub(crate) fn notifications(&self) -> Arc<dyn NotificationBackend> {
@@ -479,6 +499,15 @@ impl<Msg: Send + 'static> Inbox<Msg> {
                 self.spawn(move || {
                     notifications.notify(&notification, &taps);
                 });
+                None
+            }
+            Command::RequestPermission {
+                permission,
+                on_answer,
+            } => {
+                // Waits for the user, so on a task thread like a dialog.
+                let permissions = self.permissions();
+                self.deliver(move || on_answer(permissions.request(&permission)));
                 None
             }
             Command::CancelNotification(tag) => {

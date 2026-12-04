@@ -236,7 +236,7 @@ feature by feature:
 | JNI access for other crates | `ndk_context` is initialised (JavaVM, Application); `MobileOptions::android_app` is public | Plugin API |
 | Background work posting to the UI | Yes: `Command::Task`/`Stream` run on threads, `Program::sender` for long-lived workers | Async commands, events |
 | iOS safe area | **No** (winit 0.30 cannot ask); set `MobileOptions::insets` | Yes |
-| Permissions beyond INTERNET | Declared through `permissions = [...]` for `scripts/mobile.py`; only `POST_NOTIFICATIONS` is asked for at runtime, by the notification backend. **No general runtime request** | Capabilities system |
+| Runtime permissions | `Command::request_permission` → `Granted`, `Denied` or `Blocked`, on Android through the system's dialog (emulator verified); declared through `permissions = [...]` for `scripts/mobile.py`. Granted on the desktop; **none on iOS** | Capabilities system |
 
 So Dewey is not yet a complete Tauri 2 replacement. It covers what a phone
 application's *interface* needs, on Android today. The bolded rows are what
@@ -257,9 +257,12 @@ declare it in the package's metadata,
 permissions = ["POST_NOTIFICATIONS"]
 ```
 
-and the first notification sent without it asks the user, and is dropped —
-the answer comes back through an activity callback a native activity cannot
-receive. Once allowed, notifications post. A tap brings the running
+and the first notification sent without it asks the user. With
+`DeweyActivity`, which hears the answer, that notification waits for it and
+posts if the user allows it. Without, it is dropped, and later ones post once
+allowed. An application that wants to say why before the dialog asks first
+itself, with `Command::request_permission` (below), as the example's Remind
+does. A tap brings the running
 application forward as it was. All of this was exercised on the emulator
 (API 36): the request dialog, the notification in the shade, and a tap from
 the home screen returning to the same process with the same note open. The
@@ -359,6 +362,57 @@ not built.
 
 **macOS and iOS** send links as Apple events to the application delegate,
 which winit 0.30 does not pass on. They are not delivered.
+
+### Runtime permissions
+
+`Command::request_permission("CAMERA", Msg::Camera)` asks the user and
+delivers a `PermissionAnswer`:
+
+- **`Granted`.** At once, with no dialog, if the application already has
+  the permission, and always on the desktop, which has no runtime
+  permissions of this kind.
+- **`Denied`.** The user said no. Asking again shows the dialog again, so say
+  why first.
+- **`Blocked`.** Android will not ask again: the user refused twice, or the
+  permission is not in the manifest. Only Settings can change it. iOS and
+  the web answer this too, since asking is not built there.
+
+Names are Android's: `CAMERA` means `android.permission.CAMERA`, and the
+permission must be in `permissions = [...]`. The answer arrives in
+`DeweyActivity.onRequestPermissionsResult`, which `NativeActivity` drops.
+Without `DeweyActivity` a permission already granted is still `Granted`,
+and anything else is `Denied` without asking. Android shows one permission
+dialog at a time and refuses a request made while one is open, so requests
+are made one after another.
+
+Android does not say whether a refusal came from the user or from its own
+"don't ask again". Only `shouldShowRequestPermissionRationale` says whether
+the user may still be asked, and that is yes only between the first refusal
+and the second. So the host combines what it said before and after the
+request with a note, in the application's data directory, of which
+permissions it has asked for:
+
+| May ask before | May ask after | Asked before | Answer |
+|---|---|---|---|
+| any | yes | any | `Denied` (first refusal) |
+| yes | no | any | `Blocked` (second refusal) |
+| no | no | yes | `Blocked` (refused without a dialog) |
+| no | no | no | `Denied` (dismissed without an answer) |
+
+How quickly the answer comes cannot settle it: refusing without a dialog
+took 2.4 seconds on the emulator, because Android still starts and finishes
+its permission activity. The first version tried timing, and the emulator
+showed it reporting `Denied` for a blocked permission.
+
+Exercised on the emulator (API 36), through the example's Remind. Remind asks
+for `POST_NOTIFICATIONS` itself and explains a refusal:
+
+- **Fresh install, Allow.** The dialog appeared, and the first notification
+  posted.
+- **Revoked, then refused.** `Denied`, and "Reminders are off".
+- **Refused again.** Android's "don't ask again" button. `Blocked`, and
+  "Reminders are blocked".
+- **Remind once more.** No dialog. `Blocked`.
 
 ### Dialogs on Android
 

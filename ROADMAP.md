@@ -313,9 +313,10 @@ duration breaks every `match` on `Event`, so it waits for a major version.
       without one, TCP serves whoever connects and logs a warning
 - [x] `scripts/mobile.py`: an APK built, signed and installed without Gradle
 - [ ] Android App Bundle (AAB) for the Play Store, and an Xcode project / IPA
-- [~] Permissions beyond `INTERNET`: declared through `permissions = [...]`
-      for `scripts/mobile.py`; `POST_NOTIFICATIONS` asked for at runtime by
-      the notification backend. No general runtime request yet
+- [x] Runtime permissions: `Command::request_permission`, declared through
+      `permissions = [...]` for `scripts/mobile.py`, answered through
+      `DeweyActivity` on Android (emulator verified); a notification waits
+      for the answer to its own request. Not on iOS
 - [x] Clipboard (desktop and Android) and dialogs (desktop)
 - [x] Dialogs on Android: the document picker for open and save, and an
       `AlertDialog`, through `DeweyActivity` (emulator verified). No

@@ -80,6 +80,7 @@
 //! | `dialog`    | Open, save and message dialogs                   |
 //! | `notification` | System notifications, per platform            |
 //! | `deep_link` | Links with the application's own scheme          |
+//! | `permission` | Runtime permissions, per platform                |
 //! | `theme`     | Token-based theming with dark/light presets       |
 //! | `util`      | Fuzzy matching, undo/redo, state persistence     |
 
@@ -109,6 +110,7 @@ pub mod notification;
 pub mod ontology;
 pub mod overlay;
 pub mod paint;
+pub mod permission;
 pub mod plugin;
 pub mod profiling;
 pub mod runtime;

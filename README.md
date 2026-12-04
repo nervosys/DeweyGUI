@@ -69,6 +69,9 @@
   from another application or a browser, whether or not the application is
   running; on Windows and Linux, from the argument the application starts
   with. Not on macOS or iOS
+- **Runtime permissions** — `Command::request_permission("CAMERA", Msg::Camera)`
+  answers `Granted`, `Denied` or `Blocked`: the system's dialog on Android,
+  granted on the desktop, scripted in the headless driver
 - **Multi-Window** — `WindowManager` tracks windows in memory. It does not
   create or raise real ones; use the window commands above for that
 - **Drag & Drop** — Files dropped on the window arrive as `Event::FileDrop` on

@@ -16,9 +16,10 @@
 //! - **Notifications.** Remind on an open note posts it as a notification,
 //!   tagged with the note's id: Remind again replaces it rather than adding a
 //!   second, deleting the note removes it, and tapping it opens the note. A
-//!   locked screen shows only "Reminder". Android 13 and later ask for
-//!   permission the first time, and drop that one; Remind again once it is
-//!   allowed.
+//!   locked screen shows only "Reminder". Remind asks for permission to post
+//!   first (Android 13 and later show the system's dialog; the desktop has
+//!   nothing to ask) and says so if the answer is no, or if Android will not
+//!   ask again.
 //! - **Dialogs.** Export on an open note saves it as a text document where
 //!   the system's picker says; Import on the list picks text documents, asks
 //!   whether to add them, and says how many it added.
@@ -33,6 +34,7 @@ use dewey::backend::mobile_host::MobileOptions;
 use dewey::dialog::{FileFilter, MessageBox, MessageBoxResult, OpenFileDialog, SaveFileDialog};
 use dewey::mobile::{Insets, MobileEvent};
 use dewey::notification::{LockScreen, Notification};
+use dewey::permission::PermissionAnswer;
 use dewey::prelude::*;
 use dewey::widget::input::TextInputState;
 use dewey::widget::scroll::ScrollState;
@@ -85,6 +87,8 @@ pub enum Msg {
     Paste,
     Pasted(Option<String>),
     Remind,
+    /// Whether notifications may be posted, asked for by Remind.
+    RemindAllowed(PermissionAnswer),
     /// Pick text documents to add as notes.
     Import,
     /// The documents picked, as copies the application can read.
@@ -153,6 +157,26 @@ impl Model for Notes {
                 }
             }
             Msg::Remind => {
+                if self.open.is_some() {
+                    return Command::request_permission("POST_NOTIFICATIONS", Msg::RemindAllowed);
+                }
+            }
+            Msg::RemindAllowed(PermissionAnswer::Denied) => {
+                return Command::message_box(
+                    MessageBox::new("Reminders are off", "Allow notifications to be reminded."),
+                    |_| Msg::Dismissed,
+                );
+            }
+            Msg::RemindAllowed(PermissionAnswer::Blocked) => {
+                return Command::message_box(
+                    MessageBox::new(
+                        "Reminders are blocked",
+                        "Turn on notifications for Dewey Notes in Settings.",
+                    ),
+                    |_| Msg::Dismissed,
+                );
+            }
+            Msg::RemindAllowed(_) => {
                 if let Some(i) = self.open.filter(|&i| i < self.notes.len()) {
                     return Command::notify(
                         Notification::new("Reminder")
