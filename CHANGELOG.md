@@ -11,6 +11,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The egui painter sets styled text in real faces when the application has
+  them. Register a bold, italic or bold italic face under
+  `egui_backend::BOLD_FAMILY`, `ITALIC_FAMILY` or `BOLD_ITALIC_FAMILY` and
+  text in that style uses it; a style with no face registered is imitated as
+  before, by slanting or by a second strike.
+
 - `PlatformTray`, behind the new `system-tray` feature: a real tray icon on
   Windows, macOS and Linux over `tray-icon` 0.24, implementing the
   `TrayBackend` trait that until now had no implementation but the null one.
@@ -65,6 +71,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   on width. egui has a slant but no bold face, so the egui painter slants italic
   runs and paints bold runs twice half a point apart; `measure_text` counts the
   extra half point.
+
+- The egui painter places text on the device pixel grid. A widget centring a
+  label computes a fractional position, and a run set between two rows of
+  pixels was blended across both and read soft.
 
 - The line chart's data-point loop indexed `values` by position, which clippy
   1.100 rejects as `needless_range_loop`; with `-D warnings` the lint job
