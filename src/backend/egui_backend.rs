@@ -3,7 +3,7 @@
 //! Provides GPU-accelerated rendering via egui/wgpu through the [`Painter`]
 //! trait. This module is only available with the "egui-backend" feature.
 
-use crate::core::style::TextStyle;
+use crate::core::style::{FontWeight, TextStyle};
 use crate::core::{Color, Position, Rect, Size};
 use crate::paint::{ImageData, Painter};
 
@@ -15,6 +15,24 @@ use crate::paint::{ImageData, Painter};
 pub struct EguiPainter {
     painter: egui::Painter,
     clip_stack: Vec<egui::Rect>,
+    faces: Faces,
+}
+
+/// The font family an application registers its bold face under. With it,
+/// bold text is set in that face rather than imitated.
+pub const BOLD_FAMILY: &str = "dewey-bold";
+/// The family for an italic face. Without it, italic is the regular face
+/// slanted.
+pub const ITALIC_FAMILY: &str = "dewey-italic";
+/// The family for a bold italic face.
+pub const BOLD_ITALIC_FAMILY: &str = "dewey-bold-italic";
+
+/// Which of the styled families the context has.
+#[derive(Clone, Copy, Default)]
+struct Faces {
+    bold: bool,
+    italic: bool,
+    bold_italic: bool,
 }
 
 impl EguiPainter {
@@ -23,10 +41,57 @@ impl EguiPainter {
         let layer_id = egui::LayerId::new(egui::Order::Middle, egui::Id::new("dewey_painter"));
         let clip_rect = ctx.screen_rect();
         let painter = egui::Painter::new(ctx.clone(), layer_id, clip_rect);
+        let families = ctx.fonts(|fonts| fonts.families());
+        let has = |name: &str| {
+            families
+                .iter()
+                .any(|family| matches!(family, egui::FontFamily::Name(n) if &**n == name))
+        };
         Self {
             painter,
             clip_stack: vec![clip_rect],
+            faces: Faces {
+                bold: has(BOLD_FAMILY),
+                italic: has(ITALIC_FAMILY),
+                bold_italic: has(BOLD_ITALIC_FAMILY),
+            },
         }
+    }
+
+    /// The family a style is set in, and what is left to imitate: whether the
+    /// run still needs egui's slant, and whether it still needs a second
+    /// strike for weight.
+    fn face(&self, style: &TextStyle) -> (egui::FontFamily, bool, bool) {
+        let named = |name: &str| egui::FontFamily::Name(name.into());
+        match (is_bold(style), style.italic) {
+            (true, true) if self.faces.bold_italic => (named(BOLD_ITALIC_FAMILY), false, false),
+            (true, true) if self.faces.bold => (named(BOLD_FAMILY), true, false),
+            (true, true) if self.faces.italic => (named(ITALIC_FAMILY), false, true),
+            (true, false) if self.faces.bold => (named(BOLD_FAMILY), false, false),
+            (false, true) if self.faces.italic => (named(ITALIC_FAMILY), false, false),
+            (bold, italic) => (egui::FontFamily::Proportional, italic, bold),
+        }
+    }
+
+    /// One unwrapped run in the style's face, size and slant, and whether it
+    /// must be struck twice for weight.
+    fn layout_job(
+        &self,
+        text: &str,
+        style: &TextStyle,
+        color: egui::Color32,
+    ) -> (egui::text::LayoutJob, bool) {
+        let (family, slant, strike) = self.face(style);
+        let job = egui::text::LayoutJob::single_section(
+            text.to_string(),
+            egui::TextFormat {
+                font_id: egui::FontId::new(style.font_size, family),
+                color,
+                italics: slant,
+                ..Default::default()
+            },
+        );
+        (job, strike)
     }
 }
 
@@ -40,6 +105,18 @@ fn to_egui_color(c: Color) -> egui::Color32 {
         (c.g * 255.0) as u8,
         (c.b * 255.0) as u8,
         (c.a * 255.0) as u8,
+    )
+}
+
+/// How far apart the two strikes of a bold glyph are, in points. egui ships no
+/// bold face, so without one registered under [`BOLD_FAMILY`] bold is the
+/// regular face painted twice.
+const BOLD_OFFSET: f32 = 0.5;
+
+fn is_bold(style: &TextStyle) -> bool {
+    matches!(
+        style.weight,
+        FontWeight::SemiBold | FontWeight::Bold | FontWeight::ExtraBold
     )
 }
 
@@ -79,22 +156,26 @@ impl Painter for EguiPainter {
     }
 
     fn text(&mut self, pos: Position, text: &str, style: &TextStyle) {
-        let font_id = egui::FontId::proportional(style.font_size);
-        self.painter.text(
-            egui::pos2(pos.x, pos.y),
-            egui::Align2::LEFT_TOP,
-            text,
-            font_id,
-            to_egui_color(style.color),
-        );
+        let color = to_egui_color(style.color);
+        let (job, strike) = self.layout_job(text, style, color);
+        let galley = self.painter.layout_job(job);
+        // On the device pixel grid. A widget centring its label computes a
+        // fractional position, and text set between two rows of pixels is
+        // blended across both and reads soft.
+        let ppp = self.painter.ctx().pixels_per_point();
+        let at = egui::pos2((pos.x * ppp).round() / ppp, (pos.y * ppp).round() / ppp);
+        if strike {
+            let again = at + egui::vec2(BOLD_OFFSET, 0.0);
+            self.painter.galley(again, galley.clone(), color);
+        }
+        self.painter.galley(at, galley, color);
     }
 
     fn measure_text(&self, text: &str, style: &TextStyle) -> Size {
-        let font_id = egui::FontId::proportional(style.font_size);
-        let galley = self
-            .painter
-            .layout_no_wrap(text.to_string(), font_id, egui::Color32::WHITE);
-        Size::new(galley.size().x, galley.size().y)
+        let (job, strike) = self.layout_job(text, style, egui::Color32::WHITE);
+        let galley = self.painter.layout_job(job);
+        let extra = if strike { BOLD_OFFSET } else { 0.0 };
+        Size::new(galley.size().x + extra, galley.size().y)
     }
 
     fn push_clip(&mut self, rect: Rect) {
@@ -281,5 +362,90 @@ impl EguiBackend {
 impl Default for EguiBackend {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod text_style_tests {
+    use super::*;
+
+    /// The text shapes one `text` call paints, and the width it measures.
+    fn paint(style: &TextStyle) -> (Vec<egui::epaint::TextShape>, f32) {
+        let ctx = egui::Context::default();
+        let mut width = 0.0;
+        let output = ctx.run(Default::default(), |ctx| {
+            let mut painter = EguiPainter::new(ctx);
+            painter.text(Position::new(10.0, 10.0), "Weight", style);
+            width = painter.measure_text("Weight", style).width;
+        });
+        let shapes = output
+            .shapes
+            .into_iter()
+            .filter_map(|clipped| match clipped.shape {
+                egui::Shape::Text(text) => Some(text),
+                _ => None,
+            })
+            .collect();
+        (shapes, width)
+    }
+
+    #[test]
+    fn bold_is_struck_twice_and_italic_is_slanted() {
+        let plain = TextStyle::default();
+        let (shapes, width) = paint(&plain);
+        assert_eq!(shapes.len(), 1);
+        assert!(!shapes[0].galley.job.sections[0].format.italics);
+
+        let marked = TextStyle {
+            weight: FontWeight::Bold,
+            italic: true,
+            ..TextStyle::default()
+        };
+        let (shapes, bold_width) = paint(&marked);
+        assert_eq!(shapes.len(), 2);
+        assert!((shapes[0].pos.x - shapes[1].pos.x - BOLD_OFFSET).abs() < 1e-3);
+        assert!(shapes[0].galley.job.sections[0].format.italics);
+        assert!(bold_width > width);
+    }
+
+    #[test]
+    fn a_registered_face_is_used_and_a_missing_one_imitated() {
+        // A bold family registered (here the regular face under that name,
+        // which is all the choice can see); no italic one.
+        let ctx = egui::Context::default();
+        let mut fonts = egui::FontDefinitions::default();
+        let regular = fonts.families[&egui::FontFamily::Proportional].clone();
+        fonts
+            .families
+            .insert(egui::FontFamily::Name(BOLD_FAMILY.into()), regular);
+        ctx.set_fonts(fonts);
+        let _ = ctx.run(Default::default(), |ctx| {
+            let painter = EguiPainter::new(ctx);
+            let bold = TextStyle {
+                weight: FontWeight::Bold,
+                ..TextStyle::default()
+            };
+            assert_eq!(
+                painter.face(&bold),
+                (egui::FontFamily::Name(BOLD_FAMILY.into()), false, false)
+            );
+            let italic = TextStyle {
+                italic: true,
+                ..TextStyle::default()
+            };
+            assert_eq!(
+                painter.face(&italic),
+                (egui::FontFamily::Proportional, true, false)
+            );
+            let both = TextStyle {
+                weight: FontWeight::Bold,
+                italic: true,
+                ..TextStyle::default()
+            };
+            assert_eq!(
+                painter.face(&both),
+                (egui::FontFamily::Name(BOLD_FAMILY.into()), true, false)
+            );
+        });
     }
 }

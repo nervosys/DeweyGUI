@@ -5,12 +5,36 @@
 //! renderer collects layout requests, then flushes them in one call.
 
 use crate::context::GpuContext;
-use crate::core::{Color, Position, Size, TextStyle};
+use crate::core::{Color, FontWeight, Position, Size, TextStyle};
 use crate::types::TextureFormat;
 use glyphon::{
     Attrs, Buffer as GlyphonBuffer, Cache, Family, FontSystem, Metrics, Resolution, Shaping,
-    SwashCache, TextArea, TextAtlas, TextBounds, TextRenderer as GlyphonRenderer, Viewport,
+    Style as FontStyle, SwashCache, TextArea, TextAtlas, TextBounds,
+    TextRenderer as GlyphonRenderer, Viewport, Weight,
 };
+
+/// The face a style asks for. Measuring and drawing must ask for the same one,
+/// or text is laid out at one width and drawn at another.
+fn attrs(style: &TextStyle) -> Attrs<'static> {
+    let weight = match style.weight {
+        FontWeight::Thin => Weight::THIN,
+        FontWeight::Light => Weight::LIGHT,
+        FontWeight::Regular => Weight::NORMAL,
+        FontWeight::Medium => Weight::MEDIUM,
+        FontWeight::SemiBold => Weight::SEMIBOLD,
+        FontWeight::Bold => Weight::BOLD,
+        FontWeight::ExtraBold => Weight::EXTRA_BOLD,
+    };
+    let slant = if style.italic {
+        FontStyle::Italic
+    } else {
+        FontStyle::Normal
+    };
+    Attrs::new()
+        .family(Family::SansSerif)
+        .weight(weight)
+        .style(slant)
+}
 
 /// GPU text renderer backed by glyphon.
 pub struct TextEngine {
@@ -78,7 +102,7 @@ impl TextEngine {
         buffer.set_text(
             &mut self.font_system,
             text,
-            Attrs::new().family(Family::SansSerif),
+            attrs(style),
             Shaping::Advanced,
         );
         buffer.shape_until_scroll(&mut self.font_system, false);
@@ -117,7 +141,7 @@ impl TextEngine {
         buffer.set_text(
             &mut self.font_system,
             text,
-            Attrs::new().family(Family::SansSerif),
+            attrs(style),
             Shaping::Advanced,
         );
         buffer.shape_until_scroll(&mut self.font_system, false);
@@ -208,5 +232,24 @@ impl TextEngine {
     /// Trim the atlas to free unused textures.
     pub fn trim(&mut self) {
         self.atlas.trim();
+    }
+}
+
+#[cfg(test)]
+mod attrs_tests {
+    use super::*;
+
+    #[test]
+    fn weight_and_slant_reach_the_font_request() {
+        let plain = TextStyle::default();
+        assert_eq!(attrs(&plain).weight, Weight::NORMAL);
+        assert_eq!(attrs(&plain).style, FontStyle::Normal);
+        let marked = TextStyle {
+            weight: FontWeight::Bold,
+            italic: true,
+            ..TextStyle::default()
+        };
+        assert_eq!(attrs(&marked).weight, Weight::BOLD);
+        assert_eq!(attrs(&marked).style, FontStyle::Italic);
     }
 }

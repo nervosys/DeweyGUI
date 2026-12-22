@@ -7,7 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-22
+
 ### Added
+
+- The egui painter sets styled text in real faces when the application has
+  them. Register a bold, italic or bold italic face under
+  `egui_backend::BOLD_FAMILY`, `ITALIC_FAMILY` or `BOLD_ITALIC_FAMILY` and
+  text in that style uses it; a style with no face registered is imitated as
+  before, by slanting or by a second strike.
 
 - `PlatformTray`, behind the new `system-tray` feature: a real tray icon on
   Windows, macOS and Linux over `tray-icon` 0.24, implementing the
@@ -54,6 +62,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An intra-doc link in `src/tray.rs` pointed at `PlatformTray`, which exists
   only behind the feature, so the default doc build CI runs could not resolve
   it. That was the Documentation job the PR had been failing.
+
+- **Bold and italic text was drawn upright and regular by both painters.**
+  `TextStyle` carries a weight and an italic flag, and neither the egui nor the
+  agpu painter passed them on: each asked for the plain sans-serif face, so no
+  widget could show emphasis. The agpu painter now asks the font system for the
+  weighted, slanted face when it measures and when it draws, so the two agree
+  on width. egui has a slant but no bold face, so the egui painter slants italic
+  runs and paints bold runs twice half a point apart; `measure_text` counts the
+  extra half point.
+
+- The egui painter places text on the device pixel grid. A widget centring a
+  label computes a fractional position, and a run set between two rows of
+  pixels was blended across both and read soft.
+
+- The line chart's data-point loop indexed `values` by position, which clippy
+  1.100 rejects as `needless_range_loop`; with `-D warnings` the lint job
+  failed on code that had not changed. It iterates the values now.
+
+### Crates
+
+- `deweygui` 1.3.0 and `dewey-derive` 1.3.0, released together as before.
+- `aga` (the agpu backend) 2.0.1: the bold and italic fix above, and the
+  GPU's own entry in the ontology it advertises, which 2.0.0 left out.
 
 ## [1.2.0] - 2026-09-09
 
@@ -1542,5 +1573,8 @@ Everything below is the detail.
 - `agent_headless` — full TodoApp agent session simulation
 - `chat` — AI chat interface with simulated streaming responses
 
-[Unreleased]: https://github.com/nervosys/DeweyGUI/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/nervosys/DeweyGUI/compare/v1.3.0...HEAD
+[1.3.0]: https://github.com/nervosys/DeweyGUI/compare/v1.2.0...v1.3.0
+[1.2.0]: https://github.com/nervosys/DeweyGUI/compare/v1.1.0...v1.2.0
+[1.1.0]: https://github.com/nervosys/DeweyGUI/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/nervosys/DeweyGUI/releases/tag/v1.0.0
